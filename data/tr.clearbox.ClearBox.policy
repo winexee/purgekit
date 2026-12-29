@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>ClearBox</vendor>
+  <vendor_url>https://github.com/clearbox/clearbox</vendor_url>
+  <icon_name>edit-clear-all-symbolic</icon_name>
+
+  <action id="tr.clearbox.ClearBox.clean-system">
+    <description>Clean system-wide caches and temporary files</description>
+    <description xml:lang="tr">Sistem geneli önbellekleri ve geçici dosyaları temizle</description>
+    <message>Authentication is required to clean system-wide files with ClearBox.</message>
+    <message xml:lang="tr">ClearBox ile sistem geneli dosyaları temizlemek için yönetici doğrulaması gerekiyor.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/clearbox-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
+  </action>
+</policyconfig>

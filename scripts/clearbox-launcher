@@ -1,0 +1,3 @@
+#!/bin/sh
+# Normal-user launcher for ClearBox GTK 4 / Libadwaita GUI
+exec python3 /usr/share/clearbox/gui/clearbox_gui.py "$@"

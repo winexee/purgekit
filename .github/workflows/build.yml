@@ -1,0 +1,80 @@
+name: Build and Package ClearBox
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test, Build & Package (.deb on Debian Bookworm)
+    runs-on: ubuntu-latest
+    container:
+      image: rust:1-bookworm
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Python 3 for syntax check
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 dpkg
+
+      - name: Run Rust unit tests
+        run: cargo test --workspace
+
+      - name: Check Python GUI syntax (py_compile)
+        run: python3 -m py_compile gui/clearbox_gui.py gui/clearbox_app/*.py
+
+      - name: Build Rust release binaries
+        run: cargo build --release --workspace
+
+      - name: Build Debian package (.deb)
+        run: |
+          chmod +x scripts/build-deb.sh scripts/clearbox-launcher debian/rules
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+            PKG_VER="${GITHUB_REF_NAME#v}"
+          else
+            PKG_VER="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+          fi
+          ./scripts/build-deb.sh "${PKG_VER}"
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clearbox-deb
+          path: |
+            dist/*.deb
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download .deb artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: clearbox-deb
+          path: dist
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.deb
+            dist/SHA256SUMS.txt

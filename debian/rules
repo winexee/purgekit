@@ -1,0 +1,26 @@
+#!/usr/bin/make -f
+
+export CARGO_HOME = $(CURDIR)/.cargo-home
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build --release --workspace
+
+override_dh_auto_test:
+	cargo test --workspace
+	python3 -m py_compile gui/clearbox_gui.py gui/clearbox_app/*.py
+
+override_dh_auto_install:
+	install -Dm755 target/release/clearbox-cli debian/clearbox/usr/bin/clearbox-cli
+	install -Dm755 target/release/clearbox-helper debian/clearbox/usr/libexec/clearbox-helper
+	install -Dm755 scripts/clearbox-launcher debian/clearbox/usr/bin/clearbox
+	install -Dm755 gui/clearbox_gui.py debian/clearbox/usr/share/clearbox/gui/clearbox_gui.py
+	install -d debian/clearbox/usr/share/clearbox/gui/clearbox_app
+	install -m644 gui/clearbox_app/*.py debian/clearbox/usr/share/clearbox/gui/clearbox_app/
+	install -Dm644 data/tr.clearbox.ClearBox.policy debian/clearbox/usr/share/polkit-1/actions/tr.clearbox.ClearBox.policy
+	install -Dm644 data/tr.clearbox.ClearBox.desktop debian/clearbox/usr/share/applications/tr.clearbox.ClearBox.desktop
+
+override_dh_auto_clean:
+	rm -rf target .cargo-home dist

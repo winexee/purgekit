@@ -1,0 +1,148 @@
+"""Turkish (TR) and English (EN) localization strings for ClearBox."""
+
+from typing import Dict
+
+STRINGS: Dict[str, Dict[str, str]] = {
+    "tr": {
+        "app_title": "ClearBox",
+        "app_subtitle": "Hızlı ve güvenli Linux sistem temizleyici",
+        "btn_scan": "Tara",
+        "btn_scanning": "Taranıyor...",
+        "btn_clean": "Temizle",
+        "btn_cleaning": "Temizleniyor...",
+        "btn_lang_tooltip": "Dili değiştir (TR / EN)",
+        "btn_theme_tooltip": "Tema değiştir (Açık / Koyu)",
+        "summary_idle": "Temizlenebilir dosyaları görmek için Tara'ya basın",
+        "summary_scanning": "Önbellekler ve geçici dosyalar güvenli modda taranıyor...",
+        "summary_cleaning": "Seçili öğeler güvenli şekilde temizleniyor...",
+        "summary_can_free": "{size} alan açılabilir ({files} dosya)",
+        "summary_nothing": "Seçili öğelerde temizlenecek dosya bulunamadı",
+        "summary_cleaned": "{size} alan açıldı ({files} dosya silindi)",
+        "badge_safe": "Güvenli",
+        "badge_caution": "Dikkat",
+        "badge_admin": "Yönetici Yetkisi",
+        "cat_common_title": "Ortak Temizlik",
+        "cat_common_desc": "Tarayıcı önbellekleri, küçük resimler ve çöp kutusu",
+        "cat_system_title": "Sistem ve Paketler",
+        "cat_system_desc": "Kilitli öğeler Temizle'ye basıldığında tek şifreyle (pkexec) temizlenir",
+        "cat_developer_title": "Geliştirici Önbellekleri",
+        "cat_developer_desc": "Derleyici ve paket yöneticisi önbellekleri",
+        "not_scanned": "Taranmadı",
+        "files_count": "{size} ({files} dosya)",
+        "running_app_banner": "Açık uygulama algılandı: {apps}. Veri bozulmasını önlemek için bu öğeler temizlenmeden önce uygulamayı kapatın.",
+        "running_app_row_warn": "Çalışıyor: {apps} (temizlikte atlanır)",
+        "confirm_title": "Temizliği Onayla",
+        "confirm_body_user_only": "{count} öğe için yaklaşık {size} alan temizlenecek. Devam etmek istiyor musunuz?",
+        "confirm_body_with_admin": "{count} öğe ({admin_count} sistem öğesi) için yaklaşık {size} alan temizlenecek.\n\nSistem öğeleri için tek seferlik yönetici şifresi istenecektir.",
+        "confirm_cancel": "İptal",
+        "confirm_proceed": "Evet, Temizle",
+        "toast_auth_cancelled": "Yönetici doğrulaması iptal edildi; sistem öğeleri atlandı.",
+        "toast_skipped_running": "Açık uygulamalar nedeniyle bazı öğeler atlandı: {apps}",
+        "toast_error": "Hata: {err}",
+        "item_browser_firefox_cache_title": "Firefox Önbelleği",
+        "item_browser_firefox_cache_desc": "Geçici web önbelleği (yer imleri ve oturumlar korunur)",
+        "item_browser_chromium_cache_title": "Chromium / Chrome / Brave Önbelleği",
+        "item_browser_chromium_cache_desc": "Geçici tarayıcı ve kod önbellekleri",
+        "item_thumbnails_title": "Küçük Resim Önbelleği",
+        "item_thumbnails_desc": "Dosya yöneticisi önizleme resimleri (~/.cache/thumbnails)",
+        "item_user_trash_title": "Çöp Kutusu",
+        "item_user_trash_desc": "Silinmiş dosyalar kalıcı olarak kaldırılır",
+        "item_user_shader_font_cache_title": "Yazı Tipi ve Grafik Önbelleği",
+        "item_user_shader_font_cache_desc": "Fontconfig ve Mesa shader önbellekleri",
+        "item_apt_cache_title": "APT Paket Önbelleği",
+        "item_apt_cache_desc": "İndirilmiş .deb paket arşivleri (/var/cache/apt/archives)",
+        "item_journald_logs_title": "Systemd Günlükleri (journald)",
+        "item_journald_logs_desc": "7 günden eski sistem günlüklerini güvenle vakumlar",
+        "item_system_tmp_title": "Sistem Geçici Dosyaları",
+        "item_system_tmp_desc": "/tmp ve /var/tmp içindeki 24 saatten eski dosyalar",
+        "item_pkg_remnants_title": "Snap / PackageKit Artıkları",
+        "item_pkg_remnants_desc": "Eski paket indirme ve önbellek kalıntıları",
+        "item_dev_cargo_cache_title": "Rust Cargo Önbelleği",
+        "item_dev_cargo_cache_desc": "Cargo registry ve git checkout önbellekleri",
+        "item_dev_pip_cache_title": "Python pip Önbelleği",
+        "item_dev_pip_cache_desc": "İndirilmiş Python tekerlek ve paket önbelleği",
+        "item_dev_npm_cache_title": "Node.js npm / Yarn Önbelleği",
+        "item_dev_npm_cache_desc": "npm _cacache ve yarn paket önbellekleri",
+    },
+    "en": {
+        "app_title": "ClearBox",
+        "app_subtitle": "Fast and safe Linux system cleaner",
+        "btn_scan": "Scan",
+        "btn_scanning": "Scanning...",
+        "btn_clean": "Clean",
+        "btn_cleaning": "Cleaning...",
+        "btn_lang_tooltip": "Switch language (TR / EN)",
+        "btn_theme_tooltip": "Toggle theme (Light / Dark)",
+        "summary_idle": "Click Scan to analyze reclaimable space safely",
+        "summary_scanning": "Scanning caches and temporary files in dry-run mode...",
+        "summary_cleaning": "Safely cleaning selected items...",
+        "summary_can_free": "{size} can be freed ({files} files)",
+        "summary_nothing": "No reclaimable files found in selected items",
+        "summary_cleaned": "Freed {size} ({files} files removed)",
+        "badge_safe": "Safe",
+        "badge_caution": "Caution",
+        "badge_admin": "Admin Required",
+        "cat_common_title": "Common Cleanup",
+        "cat_common_desc": "Browser caches, thumbnails, and trash",
+        "cat_system_title": "System & Packages",
+        "cat_system_desc": "Locked items prompt once via pkexec only when Clean is clicked",
+        "cat_developer_title": "Developer Caches",
+        "cat_developer_desc": "Compiler and package manager caches",
+        "not_scanned": "Not scanned",
+        "files_count": "{size} ({files} files)",
+        "running_app_banner": "Running apps detected: {apps}. Close them before cleaning to prevent profile or cache corruption.",
+        "running_app_row_warn": "Running: {apps} (skipped during clean)",
+        "confirm_title": "Confirm Cleanup",
+        "confirm_body_user_only": "Approximately {size} across {count} item(s) will be permanently removed. Continue?",
+        "confirm_body_with_admin": "Approximately {size} across {count} item(s) ({admin_count} system item(s)) will be permanently removed.\n\nYou will be prompted once for your administrator password.",
+        "confirm_cancel": "Cancel",
+        "confirm_proceed": "Yes, Clean",
+        "toast_auth_cancelled": "Administrator authentication was cancelled; system items were skipped.",
+        "toast_skipped_running": "Skipped items due to running apps: {apps}",
+        "toast_error": "Error: {err}",
+        "item_browser_firefox_cache_title": "Firefox Cache",
+        "item_browser_firefox_cache_desc": "Temporary web cache (bookmarks and sessions are preserved)",
+        "item_browser_chromium_cache_title": "Chromium / Chrome / Brave Cache",
+        "item_browser_chromium_cache_desc": "Temporary browser and code caches",
+        "item_thumbnails_title": "Thumbnail Cache",
+        "item_thumbnails_desc": "File manager image previews (~/.cache/thumbnails)",
+        "item_user_trash_title": "Trash",
+        "item_user_trash_desc": "Permanently empty deleted files from Trash",
+        "item_user_shader_font_cache_title": "Font & Shader Cache",
+        "item_user_shader_font_cache_desc": "Fontconfig and Mesa shader caches",
+        "item_apt_cache_title": "APT Package Cache",
+        "item_apt_cache_desc": "Downloaded .deb package archives (/var/cache/apt/archives)",
+        "item_journald_logs_title": "Systemd Journal Logs",
+        "item_journald_logs_desc": "Safely vacuums system journal logs older than 7 days",
+        "item_system_tmp_title": "System Temporary Files",
+        "item_system_tmp_desc": "Files older than 24 hours in /tmp and /var/tmp",
+        "item_pkg_remnants_title": "Snap / PackageKit Remnants",
+        "item_pkg_remnants_desc": "Stale package download caches and remnants",
+        "item_dev_cargo_cache_title": "Rust Cargo Cache",
+        "item_dev_cargo_cache_desc": "Cargo registry archives and git checkouts",
+        "item_dev_pip_cache_title": "Python pip Cache",
+        "item_dev_pip_cache_desc": "Downloaded Python wheels and HTTP cache",
+        "item_dev_npm_cache_title": "Node.js npm / Yarn Cache",
+        "item_dev_npm_cache_desc": "npm _cacache and yarn package caches",
+    },
+}
+
+
+class Translator:
+    def __init__(self, lang: str = "tr") -> None:
+        self.lang = lang if lang in STRINGS else "tr"
+
+    def set_lang(self, lang: str) -> None:
+        if lang in STRINGS:
+            self.lang = lang
+
+    def toggle(self) -> str:
+        self.lang = "en" if self.lang == "tr" else "tr"
+        return self.lang
+
+    def t(self, key: str, **kwargs: object) -> str:
+        table = STRINGS.get(self.lang, STRINGS["tr"])
+        template = table.get(key, STRINGS["en"].get(key, key))
+        if kwargs:
+            return template.format(**kwargs)
+        return template

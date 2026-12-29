@@ -1,0 +1,7 @@
+target/release/clearbox-cli usr/bin
+target/release/clearbox-helper usr/libexec
+scripts/clearbox-launcher usr/bin/clearbox
+gui/clearbox_gui.py usr/share/clearbox/gui
+gui/clearbox_app/*.py usr/share/clearbox/gui/clearbox_app
+data/tr.clearbox.ClearBox.policy usr/share/polkit-1/actions
+data/tr.clearbox.ClearBox.desktop usr/share/applications

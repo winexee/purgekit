@@ -1,0 +1,10 @@
+[package]
+name = "clearbox-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Safe, symlink-protected scanning and cleaning core for ClearBox"
+
+[dependencies]
+# Intentionally zero external runtime dependencies for minimal attack surface,
+# fast offline builds, and straightforward distro packaging.
