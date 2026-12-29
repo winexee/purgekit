@@ -1,7 +1,7 @@
-target/release/clearbox-cli usr/bin
-target/release/clearbox-helper usr/libexec
-scripts/clearbox-launcher usr/bin/clearbox
-gui/clearbox_gui.py usr/share/clearbox/gui
-gui/clearbox_app/*.py usr/share/clearbox/gui/clearbox_app
-data/tr.clearbox.ClearBox.policy usr/share/polkit-1/actions
-data/tr.clearbox.ClearBox.desktop usr/share/applications
+target/release/purgekit-cli usr/bin
+target/release/purgekit-helper usr/libexec
+scripts/purgekit-launcher usr/bin/purgekit
+gui/purgekit_gui.py usr/share/purgekit/gui
+gui/purgekit_app/*.py usr/share/purgekit/gui/purgekit_app
+data/tr.purgekit.PurgeKit.policy usr/share/polkit-1/actions
+data/tr.purgekit.PurgeKit.desktop usr/share/applications

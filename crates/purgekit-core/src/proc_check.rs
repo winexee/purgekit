@@ -1,5 +1,5 @@
 //! Detects running desktop applications (browsers, etc.) via `/proc` on Linux
-//! so ClearBox can warn the user and avoid corrupting active profiles/caches.
+//! so PurgeKit can warn the user and avoid corrupting active profiles/caches.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -54,7 +54,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let fake_proc = std::env::temp_dir().join(format!("clearbox_proc_{nanos}"));
+        let fake_proc = std::env::temp_dir().join(format!("purgekit_proc_{nanos}"));
         fs::create_dir_all(fake_proc.join("1234")).unwrap();
         fs::create_dir_all(fake_proc.join("5678")).unwrap();
         fs::create_dir_all(fake_proc.join("notapid")).unwrap();

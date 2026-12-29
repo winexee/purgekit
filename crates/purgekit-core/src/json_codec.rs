@@ -1,4 +1,4 @@
-//! Minimal, zero-dependency JSON encoding helpers for ClearBox IPC.
+//! Minimal, zero-dependency JSON encoding helpers for PurgeKit IPC.
 
 pub fn escape_json(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);

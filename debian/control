@@ -1,13 +1,13 @@
-Source: clearbox
+Source: purgekit
 Section: utils
 Priority: optional
-Maintainer: ClearBox Contributors <maintainers@clearbox.tr>
+Maintainer: PurgeKit Contributors <maintainers@purgekit.tr>
 Build-Depends: debhelper-compat (= 13), cargo, rustc
 Standards-Version: 4.6.2
-Homepage: https://github.com/clearbox/clearbox
+Homepage: https://github.com/purgekit/purgekit
 Rules-Requires-Root: no
 
-Package: clearbox
+Package: purgekit
 Architecture: any
 Depends: ${shlibs:Depends},
          ${misc:Depends},
@@ -17,7 +17,7 @@ Depends: ${shlibs:Depends},
          gir1.2-adw-1,
          pkexec | policykit-1
 Description: Fast, safe, and modern Linux system cleaner
- ClearBox is a lightweight, symlink-safe Linux system cleaner with a clean
+ PurgeKit is a lightweight, symlink-safe Linux system cleaner with a clean
  GTK 4 / Libadwaita interface. It always launches as a normal user and invokes
  a minimal, fail-closed privileged helper via pkexec only when system-wide
  items are selected for cleaning.

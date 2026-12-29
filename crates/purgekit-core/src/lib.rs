@@ -1,7 +1,7 @@
-//! ClearBox Core Library
+//! PurgeKit Core Library
 //!
 //! Provides safe dry-run scanning, user-space cleaning, privileged system cleaning
-//! (called exclusively by `clearbox-helper`), and running application detection.
+//! (called exclusively by `purgekit-helper`), and running application detection.
 
 pub mod catalog;
 pub mod fs_guard;
@@ -178,7 +178,7 @@ pub fn clean_user_items(home_dir: &Path, ids: &[String]) -> Vec<CleanItemResult>
                 deleted_files: 0,
                 skipped_symlinks: 0,
                 running_processes: Vec::new(),
-                errors: vec!["Admin item must be cleaned via clearbox-helper".to_string()],
+                errors: vec!["Admin item must be cleaned via purgekit-helper".to_string()],
             });
             continue;
         }
@@ -239,7 +239,7 @@ pub fn clean_user_items(home_dir: &Path, ids: &[String]) -> Vec<CleanItemResult>
     results
 }
 
-/// Cleans ONLY allowlisted admin-level items. Called exclusively by `clearbox-helper`.
+/// Cleans ONLY allowlisted admin-level items. Called exclusively by `purgekit-helper`.
 pub fn clean_admin_items(ids: &[String]) -> Vec<CleanItemResult> {
     let mut results = Vec::new();
     for id in ids {
@@ -496,7 +496,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let fake_home = std::env::temp_dir().join(format!("clearbox_home_{nanos}"));
+        let fake_home = std::env::temp_dir().join(format!("purgekit_home_{nanos}"));
         let thumbs = fake_home.join(".cache/thumbnails/normal");
         fs::create_dir_all(&thumbs).unwrap();
         let f1 = thumbs.join("img1.png");

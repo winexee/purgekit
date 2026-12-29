@@ -1,8 +1,8 @@
-clearbox (0.1.0-1) bookworm; urgency=medium
+purgekit (0.1.0-1) bookworm; urgency=medium
 
-  * Initial MVP release of ClearBox.
-  * Rust workspace (clearbox-core, clearbox-cli, fail-closed clearbox-helper).
+  * Initial MVP release of PurgeKit.
+  * Rust workspace (purgekit-core, purgekit-cli, fail-closed purgekit-helper).
   * GTK 4 / Libadwaita GUI with TR/EN localization and light/dark themes.
   * Single desktop entry and Polkit policy for on-demand system cleanup.
 
- -- ClearBox Contributors <maintainers@clearbox.tr>  Tue, 29 Dec 2026 22:45:00 +0300
+ -- PurgeKit Contributors <maintainers@purgekit.tr>  Tue, 29 Dec 2026 22:45:00 +0300

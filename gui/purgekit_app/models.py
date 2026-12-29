@@ -1,4 +1,4 @@
-"""Data models for ClearBox catalog items, scan results, and clean results."""
+"""Data models for PurgeKit catalog items, scan results, and clean results."""
 
 from dataclasses import dataclass, field
 from typing import List

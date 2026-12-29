@@ -1,0 +1,3 @@
+#!/bin/sh
+# Normal-user launcher for PurgeKit GTK 4 / Libadwaita GUI
+exec python3 /usr/share/purgekit/gui/purgekit_gui.py "$@"

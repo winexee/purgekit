@@ -392,7 +392,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("clearbox_test_{label}_{nanos}"));
+        let dir = std::env::temp_dir().join(format!("purgekit_test_{label}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

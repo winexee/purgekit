@@ -1,4 +1,4 @@
-"""Main ClearBox GTK 4 / Libadwaita window (compatible with GTK 4.8.3 / Libadwaita 1.2.2)."""
+"""Main PurgeKit GTK 4 / Libadwaita window (compatible with GTK 4.8.3 / Libadwaita 1.2.2)."""
 
 import threading
 from typing import Dict, List, Optional
@@ -9,7 +9,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
-from .backend import ClearBoxBackend
+from .backend import PurgeKitBackend
 from .i18n import Translator
 from .models import CleanSummary, CleanerItemState, format_bytes
 
@@ -77,8 +77,8 @@ class ItemRowWidgets:
         self.size_label = size_label
 
 
-class ClearBoxWindow(Adw.ApplicationWindow):
-    def __init__(self, app: Adw.Application, backend: ClearBoxBackend) -> None:
+class PurgeKitWindow(Adw.ApplicationWindow):
+    def __init__(self, app: Adw.Application, backend: PurgeKitBackend) -> None:
         super().__init__(application=app)
         self.backend = backend
         self.tr = Translator("tr")
@@ -117,7 +117,7 @@ class ClearBoxWindow(Adw.ApplicationWindow):
 
         # HeaderBar
         header = Adw.HeaderBar()
-        self.title_widget = Adw.WindowTitle(title="ClearBox", subtitle="")
+        self.title_widget = Adw.WindowTitle(title="PurgeKit", subtitle="")
         header.set_title_widget(self.title_widget)
 
         self.lang_button = Gtk.Button(label="TR")

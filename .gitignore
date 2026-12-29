@@ -16,7 +16,7 @@
 *.tar.xz
 dist/
 build/
-debian/clearbox/
+debian/purgekit/
 debian/.debhelper/
 debian/files
 debian/*.substvars

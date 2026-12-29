@@ -1,15 +1,15 @@
-//! User-space CLI frontend to `clearbox-core` used by the GTK 4 GUI.
+//! User-space CLI frontend to `purgekit-core` used by the GTK 4 GUI.
 //!
 //! Commands:
-//!   clearbox-cli list
-//!   clearbox-cli scan [--ids id1,id2]
-//!   clearbox-cli clean --ids id1,id2
+//!   purgekit-cli list
+//!   purgekit-cli scan [--ids id1,id2]
+//!   purgekit-cli clean --ids id1,id2
 
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clearbox_core::{
+use purgekit_core::{
     catalog_to_json, clean_results_to_json, clean_user_items, is_valid_item_id, scan_catalog,
     scan_results_to_json,
 };
@@ -44,7 +44,7 @@ fn parse_ids_arg(raw: &str) -> Result<Vec<String>, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
-        eprintln!("Usage: clearbox-cli <list|scan|clean> [--ids id1,id2]");
+        eprintln!("Usage: purgekit-cli <list|scan|clean> [--ids id1,id2]");
         return ExitCode::from(2);
     }
 
@@ -82,7 +82,7 @@ fn main() -> ExitCode {
         }
         "clean" => {
             if args.len() != 3 || args[1] != "--ids" {
-                eprintln!("Usage: clearbox-cli clean --ids id1,id2");
+                eprintln!("Usage: purgekit-cli clean --ids id1,id2");
                 return ExitCode::from(2);
             }
             let home = match resolve_home_dir() {

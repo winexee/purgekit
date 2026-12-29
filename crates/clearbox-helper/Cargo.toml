@@ -1,9 +1,0 @@
-[package]
-name = "clearbox-helper"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-description = "Minimal, fail-closed privileged helper for ClearBox (invoked via pkexec)"
-
-[dependencies]
-clearbox-core = { path = "../clearbox-core" }

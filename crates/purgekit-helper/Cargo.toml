@@ -1,0 +1,9 @@
+[package]
+name = "purgekit-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Minimal, fail-closed privileged helper for PurgeKit (invoked via pkexec)"
+
+[dependencies]
+purgekit-core = { path = "../purgekit-core" }

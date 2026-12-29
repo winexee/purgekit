@@ -1,4 +1,4 @@
-name: Build and Package ClearBox
+name: Build and Package PurgeKit
 
 on:
   push:
@@ -30,14 +30,14 @@ jobs:
         run: cargo test --workspace
 
       - name: Check Python GUI syntax (py_compile)
-        run: python3 -m py_compile gui/clearbox_gui.py gui/clearbox_app/*.py
+        run: python3 -m py_compile gui/purgekit_gui.py gui/purgekit_app/*.py
 
       - name: Build Rust release binaries
         run: cargo build --release --workspace
 
       - name: Build Debian package (.deb)
         run: |
-          chmod +x scripts/build-deb.sh scripts/clearbox-launcher debian/rules
+          chmod +x scripts/build-deb.sh scripts/purgekit-launcher debian/rules
           if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
             PKG_VER="${GITHUB_REF_NAME#v}"
           else
@@ -50,7 +50,7 @@ jobs:
       - name: Upload .deb artifact
         uses: actions/upload-artifact@v4
         with:
-          name: clearbox-deb
+          name: purgekit-deb
           path: |
             dist/*.deb
             dist/SHA256SUMS.txt
@@ -68,7 +68,7 @@ jobs:
       - name: Download .deb artifact
         uses: actions/download-artifact@v4
         with:
-          name: clearbox-deb
+          name: purgekit-deb
           path: dist
 
       - name: Create GitHub Release

@@ -1,4 +1,4 @@
-//! ClearBox Privileged Helper (`clearbox-helper`)
+//! PurgeKit Privileged Helper (`purgekit-helper`)
 //!
 //! Security model (fail-closed):
 //! - Invoked ONLY via `pkexec` when the user explicitly selects system-level items.
@@ -12,9 +12,9 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 
-use clearbox_core::catalog::find_item;
-use clearbox_core::json_codec::escape_json;
-use clearbox_core::{clean_admin_items, clean_results_to_json, is_valid_item_id};
+use purgekit_core::catalog::find_item;
+use purgekit_core::json_codec::escape_json;
+use purgekit_core::{clean_admin_items, clean_results_to_json, is_valid_item_id};
 
 #[derive(Debug, PartialEq, Eq)]
 enum HelperCommand {
@@ -112,7 +112,7 @@ fn main() -> ExitCode {
         HelperCommand::CleanAdmin(ids) => {
             if !is_effective_root() {
                 print_error_json(
-                    "Fail-closed: clearbox-helper must be executed with root privileges via pkexec",
+                    "Fail-closed: purgekit-helper must be executed with root privileges via pkexec",
                 );
                 return ExitCode::from(1);
             }
@@ -175,8 +175,8 @@ mod tests {
 
     #[test]
     fn parses_proc_self_status_euid() {
-        assert!(is_effective_root_from_status("Name:\tclearbox\nUid:\t1000\t0\t0\t0\n"));
-        assert!(!is_effective_root_from_status("Name:\tclearbox\nUid:\t1000\t1000\t1000\t1000\n"));
+        assert!(is_effective_root_from_status("Name:\tpurgekit\nUid:\t1000\t0\t0\t0\n"));
+        assert!(!is_effective_root_from_status("Name:\tpurgekit\nUid:\t1000\t1000\t1000\t1000\n"));
         assert!(!is_effective_root_from_status("corrupted"));
     }
 }

@@ -1,10 +1,10 @@
-"""Turkish (TR) and English (EN) localization strings for ClearBox."""
+"""Turkish (TR) and English (EN) localization strings for PurgeKit."""
 
 from typing import Dict
 
 STRINGS: Dict[str, Dict[str, str]] = {
     "tr": {
-        "app_title": "ClearBox",
+        "app_title": "PurgeKit",
         "app_subtitle": "Hızlı ve güvenli Linux sistem temizleyici",
         "btn_scan": "Tara",
         "btn_scanning": "Taranıyor...",
@@ -65,7 +65,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "item_dev_npm_cache_desc": "npm _cacache ve yarn paket önbellekleri",
     },
     "en": {
-        "app_title": "ClearBox",
+        "app_title": "PurgeKit",
         "app_subtitle": "Fast and safe Linux system cleaner",
         "btn_scan": "Scan",
         "btn_scanning": "Scanning...",

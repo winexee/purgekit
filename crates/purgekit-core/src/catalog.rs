@@ -1,4 +1,4 @@
-//! Built-in ClearBox cleanup catalog organized into three intuitive categories:
+//! Built-in PurgeKit cleanup catalog organized into three intuitive categories:
 //! - `common`: Browser caches, thumbnails, trash, user app caches
 //! - `system`: APT cache, systemd journald logs, system temp files, Flatpak/Snap remnants (admin)
 //! - `developer`: Cargo, pip, npm, uv/yarn caches

@@ -1,4 +1,4 @@
-"""Subprocess bridge connecting the GTK 4 GUI to `clearbox-cli` and `pkexec clearbox-helper`."""
+"""Subprocess bridge connecting the GTK 4 GUI to `purgekit-cli` and `pkexec purgekit-helper`."""
 
 import json
 import os
@@ -10,18 +10,18 @@ from typing import Dict, List, Optional
 from .models import CleanSummary, CleanerItemState
 
 
-class ClearBoxBackend:
-    """Executes user-space scans/cleans via `clearbox-cli` and privileged cleans via `pkexec`."""
+class PurgeKitBackend:
+    """Executes user-space scans/cleans via `purgekit-cli` and privileged cleans via `pkexec`."""
 
     def __init__(self) -> None:
         self.repo_root = Path(__file__).resolve().parents[2]
-        self.cli_bin = self._locate_binary("clearbox-cli", ["/usr/bin/clearbox-cli"])
+        self.cli_bin = self._locate_binary("purgekit-cli", ["/usr/bin/purgekit-cli"])
         self.helper_bin = self._locate_binary(
-            "clearbox-helper", ["/usr/libexec/clearbox-helper", "/usr/bin/clearbox-helper"]
+            "purgekit-helper", ["/usr/libexec/purgekit-helper", "/usr/bin/purgekit-helper"]
         )
 
     def _locate_binary(self, name: str, system_paths: List[str]) -> str:
-        env_override = os.environ.get(f"CLEARBOX_{name.upper().replace('-', '_')}_BIN")
+        env_override = os.environ.get(f"PURGEKIT_{name.upper().replace('-', '_')}_BIN")
         if env_override and Path(env_override).is_file():
             return env_override
 
