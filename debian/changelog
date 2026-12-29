@@ -1,3 +1,12 @@
+purgekit (1.0.2-1) bookworm; urgency=medium
+
+  * Replaced Adw.Leaflet with a fixed horizontal split layout so the sidebar
+    and content pane are always visible side by side.
+  * Rebuilt the Home Directory Usage bar using pure GTK 4 CSS (removes
+    runtime dependency on python3-gi-cairo).
+
+ -- PurgeKit Contributors <maintainers@purgekit.tr>  Tue, 29 Dec 2026 23:32:00 +0300
+
 purgekit (1.0.1-1) bookworm; urgency=medium
 
   * Release 1.0.1 with multi-distro .deb packaging (Ubuntu, Debian 12,

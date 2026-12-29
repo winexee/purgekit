@@ -8,16 +8,16 @@
 
 ---
 
-## İndirilebilir Paketler / Downloadable Releases (v1.0.1)
+## İndirilebilir Paketler / Downloadable Releases (v1.0.2)
 
 Tüm hazır `.deb` paketleri ve `SHA256SUMS.txt` doğrulama dosyası [GitHub Releases](https://github.com/winexee/purgekit/releases) sayfasında yayınlanır:
 
 | Dağıtım / Distribution | Paket Adı / Package | Kurulum Komutu / Install Command |
 | :--- | :--- | :--- |
-| **Ubuntu 24.04 LTS / 24.10+** | `purgekit_1.0.1-ubuntu_amd64.deb` | `sudo apt install ./purgekit_1.0.1-ubuntu_amd64.deb` |
-| **Pardus 23** | `purgekit_1.0.1-pardus_amd64.deb` | `sudo apt install ./purgekit_1.0.1-pardus_amd64.deb` |
-| **Debian 12 (Bookworm)** | `purgekit_1.0.1-debian12_amd64.deb` | `sudo apt install ./purgekit_1.0.1-debian12_amd64.deb` |
-| **Debian 13 (Trixie)** | `purgekit_1.0.1-debian13_amd64.deb` | `sudo apt install ./purgekit_1.0.1-debian13_amd64.deb` |
+| **Ubuntu 24.04 LTS / 24.10+** | `purgekit_1.0.2-ubuntu_amd64.deb` | `sudo apt install ./purgekit_1.0.2-ubuntu_amd64.deb` |
+| **Pardus 23** | `purgekit_1.0.2-pardus_amd64.deb` | `sudo apt install ./purgekit_1.0.2-pardus_amd64.deb` |
+| **Debian 12 (Bookworm)** | `purgekit_1.0.2-debian12_amd64.deb` | `sudo apt install ./purgekit_1.0.2-debian12_amd64.deb` |
+| **Debian 13 (Trixie)** | `purgekit_1.0.2-debian13_amd64.deb` | `sudo apt install ./purgekit_1.0.2-debian13_amd64.deb` |
 
 Kurulumdan sonra uygulamayı normal kullanıcı olarak başlatın:
 
@@ -27,7 +27,7 @@ purgekit
 
 ---
 
-## Özellikler / Features (v1.0.1)
+## Özellikler / Features (v1.0.2)
 
 - **Tek Uygulama, Güvenli Yetkilendirme (Single App + Fail-Closed `pkexec`):**
   - Menüde yalnızca tek bir `PurgeKit` girişi vardır; GTK arayüzü **her zaman normal kullanıcıyla** açılır (`root` olarak çalışmayı reddeder).

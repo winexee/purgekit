@@ -22,19 +22,17 @@ ALLOWED_DOWNLOAD_PREFIXES = (
     "https://release-assets.githubusercontent.com/",
 )
 
-LOCAL_RELEASE_NOTES_TR = """PurgeKit v1.0.1
-• Modern Libadwaita sol menülü düzen (Genel Bakış, Temizlik kategorileri, Büyük Dosyalar, Disk Sağlığı, Hakkında).
+LOCAL_RELEASE_NOTES_TR = """PurgeKit v1.0.2
+• Sabit yan yana sol menü düzeni (Genel Bakış, Temizlik kategorileri, Büyük Dosyalar, Disk Sağlığı, Hakkında) — içerik alanı her zaman görünür.
+• Ev Dizini Kullanımı çubuğu saf GTK 4 CSS ile yenilendi (ek Cairo bağımlılığı gerektirmez).
 • Disk Sağlığı sekmesi: lsblk ile disk listesi ve pkexec/purgekit-helper üzerinden salt-okunur S.M.A.R.T. sağlık denetimi.
-• Hakkında sayfası: Sürüm notları, manuel güncelleme kontrolü ve SHA-256 doğrulamalı .deb güncelleyici.
-• Çoklu dağıtım .deb paketleri (Ubuntu, Pardus 23, Debian 12, Debian 13).
-• Flatpak/Snap temizliği, Büyük Dosyalar analizörü ve geri alınabilir Çöp Kutusu modu."""
+• Hakkında sayfası: Sürüm notları, manuel güncelleme kontrolü ve SHA-256 doğrulamalı .deb güncelleyici."""
 
-LOCAL_RELEASE_NOTES_EN = """PurgeKit v1.0.1
-• Modern Libadwaita left-sidebar layout (Overview, Cleanup categories, Large Files, Disk Health, About).
+LOCAL_RELEASE_NOTES_EN = """PurgeKit v1.0.2
+• Fixed side-by-side left sidebar layout (Overview, Cleanup categories, Large Files, Disk Health, About) — content pane is always visible.
+• Home Directory Usage bar rebuilt with pure GTK 4 CSS (no extra Cairo binding required).
 • Disk Health tab: physical disk discovery via lsblk and read-only S.M.A.R.T. inspection via pkexec/purgekit-helper.
-• About page: release notes, manual update check, and SHA-256 verified .deb updater.
-• Multi-distro .deb packages (Ubuntu, Pardus 23, Debian 12, Debian 13).
-• Flatpak/Snap cleanup, Large Files analyzer, and reversible Move-to-Trash mode."""
+• About page: release notes, manual update check, and SHA-256 verified .deb updater."""
 
 
 @dataclass

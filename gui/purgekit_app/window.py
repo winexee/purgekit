@@ -315,7 +315,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             self.nav_labels[page_id] = lbl
             self.nav_rows[page_id] = row
 
-        # Bottom sidebar status footer: v1.0.1 • Güvenli
+        # Bottom sidebar status footer: v1.0.2 • Güvenli
         self.sidebar_footer_label = Gtk.Label()
         self.sidebar_footer_label.set_xalign(0.0)
         self.sidebar_footer_label.add_css_class("sidebar-footer")
