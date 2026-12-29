@@ -9,16 +9,16 @@
 
 ---
 
-## Desteklenen Dağıtımlar & Kurulum / Supported Distros & Installation (v1.0.2)
+## Desteklenen Dağıtımlar & Kurulum / Supported Distros & Installation (v1.0.3)
 
 Hazır `.deb` paketleri ve `SHA256SUMS.txt` doğrulama dosyası [GitHub Releases](https://github.com/winexee/purgekit/releases) sayfasında yayınlanır:
 
 | Dağıtım / Distribution | Paket Adı / Package | Kurulum Komutu / Install Command |
 | :--- | :--- | :--- |
-| **Ubuntu 24.04 LTS+** | `purgekit_1.0.2-ubuntu_amd64.deb` | `sudo apt install ./purgekit_1.0.2-ubuntu_amd64.deb` |
-| **Debian 12 (Bookworm)** | `purgekit_1.0.2-debian12_amd64.deb` | `sudo apt install ./purgekit_1.0.2-debian12_amd64.deb` |
-| **Debian 13 (Trixie)** | `purgekit_1.0.2-debian13_amd64.deb` | `sudo apt install ./purgekit_1.0.2-debian13_amd64.deb` |
-| **Pardus 23** | `purgekit_1.0.2-pardus_amd64.deb` | `sudo apt install ./purgekit_1.0.2-pardus_amd64.deb` |
+| **Ubuntu 24.04 LTS+** | `purgekit_1.0.3-ubuntu_amd64.deb` | `sudo apt install ./purgekit_1.0.3-ubuntu_amd64.deb` |
+| **Debian 12 (Bookworm)** | `purgekit_1.0.3-debian12_amd64.deb` | `sudo apt install ./purgekit_1.0.3-debian12_amd64.deb` |
+| **Debian 13 (Trixie)** | `purgekit_1.0.3-debian13_amd64.deb` | `sudo apt install ./purgekit_1.0.3-debian13_amd64.deb` |
+| **Pardus 23** | `purgekit_1.0.3-pardus_amd64.deb` | `sudo apt install ./purgekit_1.0.3-pardus_amd64.deb` |
 
 Kurulumdan sonra uygulamayı normal kullanıcı olarak başlatın:
 

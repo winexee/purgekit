@@ -39,17 +39,17 @@ SUPPORTED_DISTRO_TAGS = ("ubuntu", "pardus", "debian12", "debian13")
 MAX_DEB_BYTES = 50 * 1024 * 1024  # 50 MiB upper bound
 MAX_SUMS_BYTES = 256 * 1024  # 256 KiB upper bound
 
-LOCAL_RELEASE_NOTES_TR = """PurgeKit v1.0.2
-• Sabit yan yana sol menü düzeni (Genel Bakış, Temizlik kategorileri, Büyük Dosyalar, Disk Sağlığı, Hakkında) — içerik alanı her zaman görünür.
-• Ev Dizini Kullanımı çubuğu saf GTK 4 CSS ile yenilendi (ek Cairo bağımlılığı gerektirmez).
-• Güvenlik sertleştirmesi: O_NOFOLLOW / TOCTOU, hardlink ve mount sınırı korumaları; sıkı dağıtım eşleşmeli güncelleyici.
-• Disk Sağlığı sekmesi: lsblk ile disk listesi ve pkexec/purgekit-helper üzerinden salt-okunur S.M.A.R.T. sağlık denetimi."""
+LOCAL_RELEASE_NOTES_TR = """PurgeKit v1.0.3
+• Çöp Kutusu Yöneticisi: FreeDesktop Trash listeleme, çakışma korumalı geri yükleme, bozuk .trashinfo yönetimi ve onaylı boşaltma.
+• İptal edilebilir Büyük Dosya Analizörü: Gerçek zamanlı ilerleme, hardlink çift sayım koruması, tür filtresi, arama ve çoklu Çöp Kutusu.
+• Disk Sağlığı (S.M.A.R.T.) yerel ölçüm geçmişi ve Bakım Merkezi (JSON dışa aktarma, telemetri yok).
+• Güvenlik sertleştirmesi: O_NOFOLLOW/TOCTOU, hardlink ve mount sınırı korumaları; sıkı dağıtım eşleşmeli güncelleyici."""
 
-LOCAL_RELEASE_NOTES_EN = """PurgeKit v1.0.2
-• Fixed side-by-side left sidebar layout (Overview, Cleanup categories, Large Files, Disk Health, About) — content pane is always visible.
-• Home Directory Usage bar rebuilt with pure GTK 4 CSS (no extra Cairo binding required).
-• Security hardening: O_NOFOLLOW / TOCTOU, hardlink, and mount boundary protections; strict distro-matched updater.
-• Disk Health tab: physical disk discovery via lsblk and read-only S.M.A.R.T. inspection via pkexec/purgekit-helper."""
+LOCAL_RELEASE_NOTES_EN = """PurgeKit v1.0.3
+• FreeDesktop Trash Manager: list trashed items, collision-safe restore, corrupted .trashinfo handling, and confirmed Empty Trash.
+• Cancellable Large Files Analyzer: real-time progress, hardlink deduplication, kind filter, search, date/size sort, and multi-select Trash.
+• Local S.M.A.R.T. health history with previous-reading deltas and Maintenance Center with local JSON export (zero telemetry).
+• Security hardening: O_NOFOLLOW/TOCTOU, hardlink and mount boundary guards; strict distro-matched updater."""
 
 
 @dataclass

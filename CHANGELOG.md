@@ -2,13 +2,14 @@
 
 All notable changes to **PurgeKit** are documented in this file.
 
-## [1.0.2] - 2026-12-29
+## [1.0.3] - 2026-12-29
 ### Added
 - **FreeDesktop Trash Manager** (`trash_manager.rs` + sidebar Trash tab): list trashed items with original path and deletion date, single/multi restore with safe collision resolution, corrupted `.trashinfo` handling, permanent delete, and confirmed Empty Trash.
 - **Cancellable Large Files Analyzer**: real-time progress reporting, Cancel button, hardlink deduplication via `(dev, ino)`, inaccessible file count, kind filter, size/date sorting, filename search, and multi-select Move to Trash.
 - **Local S.M.A.R.T. History & Maintenance Center** (`state_store.py`): per-disk local S.M.A.R.T. delta comparison vs. previous reading, Overview Maintenance Center summary, and local JSON history export (zero telemetry).
 - **Security Hardening**: `O_NOFOLLOW` + `(st_dev, st_ino)` TOCTOU checks, hardlink and mount-boundary guards, transparent permission error reporting, strict distro-matched updater with redirect & download size limits, `SECURITY.md`, Python `unittest` suite, and SHA-pinned GitHub Actions CI.
 
+## [1.0.2] - 2026-12-29
 ### Fixed
 - Replaced `Adw.Leaflet` with a fixed horizontal split (`Gtk.Box` + `Gtk.Separator`) so the sidebar and content pane are always visible side by side.
 - Replaced Cairo `Gtk.DrawingArea` usage bar with pure GTK 4 CSS segments (removes `python3-gi-cairo` runtime requirement).

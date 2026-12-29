@@ -1,3 +1,16 @@
+purgekit (1.0.3-1) bookworm; urgency=medium
+
+  * Added FreeDesktop Trash Manager (list, collision-safe restore, corrupted
+    .trashinfo handling, permanent delete, confirmed empty).
+  * Upgraded Large Files Analyzer with real-time progress, cancellation,
+    hardlink deduplication, kind/search/sort filters, and multi-select Trash.
+  * Added local S.M.A.R.T. history deltas and Overview Maintenance Center
+    with local JSON export (zero telemetry).
+  * Hardened fs_guard (O_NOFOLLOW/TOCTOU, hardlinks, mount boundaries),
+    strict distro updater, SECURITY.md, Python test suite, and SHA-pinned CI.
+
+ -- PurgeKit Contributors <maintainers@purgekit.tr>  Tue, 29 Dec 2026 23:52:00 +0300
+
 purgekit (1.0.2-1) bookworm; urgency=medium
 
   * Replaced Adw.Leaflet with a fixed horizontal split layout so the sidebar
