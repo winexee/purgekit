@@ -10,6 +10,7 @@ pub mod fs_guard;
 pub mod json_codec;
 pub mod large_files;
 pub mod proc_check;
+pub mod trash_manager;
 
 use std::fs;
 use std::path::{Path, PathBuf};

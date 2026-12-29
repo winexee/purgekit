@@ -5,8 +5,9 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .models import (
     CleanSummary,
@@ -17,6 +18,8 @@ from .models import (
     LargeFilesReport,
     PhysicalDisk,
     TopDirItem,
+    TrashEntry,
+    TrashListReport,
 )
 
 VALID_SMART_DEV_RE = re.compile(r"^/dev/(sd[a-z]+|nvme[0-9]+n[0-9]+)$")
@@ -70,14 +73,65 @@ class PurgeKitBackend:
         data = self._run_json([self.cli_bin, "scan"])
         return {entry["id"]: entry for entry in data.get("items", [])}
 
-    def scan_large_files(self, min_mb: int = 100) -> LargeFilesReport:
-        data = self._run_json([self.cli_bin, "large-files", "--min-mb", str(min_mb)])
+    def scan_large_files(
+        self,
+        min_mb: int = 100,
+        on_progress: Optional[Callable[[int, int, int], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Optional[LargeFilesReport]:
+        """Runs large-files analysis with real-time progress callback and cancellation support."""
+        proc = subprocess.Popen(
+            [self.cli_bin, "large-files", "--min-mb", str(min_mb), "--progress"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+        stdout_chunks: List[str] = []
+
+        def _read_stdout() -> None:
+            assert proc.stdout is not None
+            stdout_chunks.append(proc.stdout.read())
+
+        reader = threading.Thread(target=_read_stdout, daemon=True)
+        reader.start()
+
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            if cancel_event is not None and cancel_event.is_set():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                return None
+            line = line.strip()
+            if on_progress and line.startswith("{"):
+                try:
+                    p = json.loads(line)
+                    on_progress(
+                        int(p.get("scanned_files", 0)),
+                        int(p.get("found_files", 0)),
+                        int(p.get("inaccessible", 0)),
+                    )
+                except json.JSONDecodeError:
+                    pass
+
+        proc.wait()
+        reader.join(timeout=5)
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        if proc.returncode != 0:
+            raise RuntimeError(f"large-files exited with status {proc.returncode}")
+
+        data = json.loads("".join(stdout_chunks))
         files = [
             LargeFileItem(
                 path=f["path"],
                 name=f["name"],
                 size_bytes=int(f["size_bytes"]),
                 kind=f.get("kind", "other"),
+                modified_epoch=int(f.get("modified_epoch", 0)),
             )
             for f in data.get("files", [])
         ]
@@ -92,10 +146,45 @@ class PurgeKitBackend:
         ]
         return LargeFilesReport(
             scanned_files=int(data.get("scanned_files", 0)),
+            inaccessible_count=int(data.get("inaccessible_count", 0)),
             skipped_symlinks=int(data.get("skipped_symlinks", 0)),
+            deduplicated_hardlinks=int(data.get("deduplicated_hardlinks", 0)),
             files=files,
             top_dirs=top_dirs,
         )
+
+    def list_trash(self) -> TrashListReport:
+        data = self._run_json([self.cli_bin, "trash-list"])
+        items = [
+            TrashEntry(
+                name=i["name"],
+                original_path=i.get("original_path", ""),
+                deletion_date=i.get("deletion_date", ""),
+                size_bytes=int(i.get("size_bytes", 0)),
+                is_dir=bool(i.get("is_dir", False)),
+                has_valid_info=bool(i.get("has_valid_info", False)),
+            )
+            for i in data.get("items", [])
+        ]
+        return TrashListReport(
+            total_bytes=int(data.get("total_bytes", 0)),
+            total_items=int(data.get("total_items", 0)),
+            items=items,
+            errors=list(data.get("errors", [])),
+        )
+
+    def restore_trash(self, names: List[str]) -> dict:
+        if not names:
+            return {"processed": 0, "freed_bytes": 0, "restored_paths": [], "errors": []}
+        return self._run_json([self.cli_bin, "trash-restore", "--names", *names])
+
+    def delete_trash(self, names: List[str]) -> dict:
+        if not names:
+            return {"processed": 0, "freed_bytes": 0, "restored_paths": [], "errors": []}
+        return self._run_json([self.cli_bin, "trash-delete", "--names", *names])
+
+    def empty_trash(self) -> dict:
+        return self._run_json([self.cli_bin, "trash-empty"])
 
     def compute_home_usage(self) -> HomeUsageSummary:
         """Computes filesystem usage for $HOME plus Videos & Downloads breakdown (no symlinks)."""

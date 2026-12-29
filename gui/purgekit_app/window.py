@@ -3,6 +3,7 @@
 Strictly compatible with GTK 4.8.3 / Libadwaita 1.2.2 (Debian 12, Pardus 23, Ubuntu 24.04+).
 """
 
+import datetime
 import os
 import subprocess
 import threading
@@ -26,8 +27,11 @@ from .models import (
     LargeFileItem,
     LargeFilesReport,
     PhysicalDisk,
+    TrashEntry,
+    TrashListReport,
     format_bytes,
 )
+from .state_store import LocalStateStore
 from .updater import (
     GITHUB_RELEASES_URL,
     GITHUB_REPO_URL,
@@ -40,6 +44,7 @@ from .updater import (
 )
 
 THRESHOLD_MB_OPTIONS = [50, 100, 250, 500]
+KIND_FILTER_KEYS = ["all", "video", "disk_image", "archive", "document", "audio", "image", "other"]
 
 NAV_PAGES: List[Tuple[str, str, str]] = [
     ("overview", "nav_overview", "view-grid-symbolic"),
@@ -47,6 +52,7 @@ NAV_PAGES: List[Tuple[str, str, str]] = [
     ("system", "nav_system", "system-software-install-symbolic"),
     ("developer", "nav_developer", "utilities-terminal-symbolic"),
     ("large_files", "nav_large_files", "drive-harddisk-symbolic"),
+    ("trash", "nav_trash", "user-trash-symbolic"),
     ("disk_health", "nav_disk_health", "drive-multidisk-symbolic"),
     ("about", "nav_about", "help-about-symbolic"),
 ]
@@ -176,6 +182,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application, backend: PurgeKitBackend) -> None:
         super().__init__(application=app)
         self.backend = backend
+        self.state_store = LocalStateStore()
         self.tr = Translator("tr")
         self.is_dark = False
         self.busy = False
@@ -196,12 +203,17 @@ class PurgeKitWindow(Adw.ApplicationWindow):
 
         self.home_usage = HomeUsageSummary()
         self.lf_report: Optional[LargeFilesReport] = None
+        self.lf_cancel_event: Optional[threading.Event] = None
         self.lf_dir_rows: List[Gtk.Widget] = []
         self.lf_file_rows: List[Gtk.Widget] = []
+
+        self.trash_report: TrashListReport = TrashListReport()
+        self.trash_rows: List[Gtk.Widget] = []
 
         self.disks: List[PhysicalDisk] = []
         self.smartctl_installed = True
         self.disk_health_cache: Dict[str, DiskHealthResult] = {}
+        self.disk_prev_snapshot: Dict[str, Optional[dict]] = {}
         self.disk_rows: List[Gtk.Widget] = []
 
         self.latest_release: Optional[UpdateCheckResult] = None
@@ -341,6 +353,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.stack.add_named(self._build_category_page("system"), "system")
         self.stack.add_named(self._build_category_page("developer"), "developer")
         self.stack.add_named(self._build_large_files_page(), "large_files")
+        self.stack.add_named(self._build_trash_page(), "trash")
         self.stack.add_named(self._build_disk_health_page(), "disk_health")
         self.stack.add_named(self._build_about_page(), "about")
 
@@ -526,6 +539,33 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             legend_row.append(item_box)
             self.legend_labels[key] = lbl
 
+        # --- Maintenance Center Card (Local History, Zero Telemetry) ---
+        maint_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        maint_card.add_css_class("card")
+        maint_card.add_css_class("summary-card")
+        box.append(maint_card)
+
+        maint_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        maint_col.set_hexpand(True)
+        maint_card.append(maint_col)
+
+        self.maint_title_lbl = Gtk.Label()
+        self.maint_title_lbl.set_xalign(0.0)
+        self.maint_title_lbl.add_css_class("section-heading")
+        maint_col.append(self.maint_title_lbl)
+
+        self.maint_stats_lbl = Gtk.Label()
+        self.maint_stats_lbl.set_xalign(0.0)
+        self.maint_stats_lbl.set_wrap(True)
+        self.maint_stats_lbl.add_css_class("dim-label")
+        maint_col.append(self.maint_stats_lbl)
+
+        self.btn_export_history = Gtk.Button()
+        self.btn_export_history.set_valign(Gtk.Align.CENTER)
+        self.btn_export_history.add_css_class("pill")
+        self.btn_export_history.connect("clicked", self._on_export_history_clicked)
+        maint_card.append(self.btn_export_history)
+
         # --- Quick Category Overview Group ---
         self.overview_cats_group = Adw.PreferencesGroup()
         box.append(self.overview_cats_group)
@@ -631,9 +671,44 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.lf_scan_button.connect("clicked", self._on_lf_scan_clicked)
         lf_top.append(self.lf_scan_button)
 
+        self.lf_cancel_button = Gtk.Button(label="İptal")
+        self.lf_cancel_button.add_css_class("destructive-action")
+        self.lf_cancel_button.add_css_class("pill")
+        self.lf_cancel_button.set_visible(False)
+        self.lf_cancel_button.connect("clicked", self._on_lf_cancel_clicked)
+        lf_top.append(self.lf_cancel_button)
+
         self.lf_progress = Gtk.ProgressBar()
         self.lf_progress.set_fraction(0.0)
         lf_card.append(self.lf_progress)
+
+        # Filter, Search, Sort & Multi-Select Trash toolbar
+        lf_filters = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lf_card.append(lf_filters)
+
+        self.lf_search_entry = Gtk.SearchEntry()
+        self.lf_search_entry.set_hexpand(True)
+        self.lf_search_entry.connect("search-changed", lambda _e: self._render_large_files_report())
+        lf_filters.append(self.lf_search_entry)
+
+        self.lf_kind_dropdown = Gtk.DropDown.new_from_strings(KIND_FILTER_KEYS)
+        self.lf_kind_dropdown.connect(
+            "notify::selected", lambda _d, _p: self._render_large_files_report()
+        )
+        lf_filters.append(self.lf_kind_dropdown)
+
+        self.lf_sort_dropdown = Gtk.DropDown.new_from_strings(["size", "newest", "oldest"])
+        self.lf_sort_dropdown.connect(
+            "notify::selected", lambda _d, _p: self._render_large_files_report()
+        )
+        lf_filters.append(self.lf_sort_dropdown)
+
+        self.lf_trash_selected_btn = Gtk.Button()
+        self.lf_trash_selected_btn.add_css_class("destructive-action")
+        self.lf_trash_selected_btn.add_css_class("pill")
+        self.lf_trash_selected_btn.set_sensitive(False)
+        self.lf_trash_selected_btn.connect("clicked", self._on_lf_trash_selected_clicked)
+        lf_filters.append(self.lf_trash_selected_btn)
 
         self.lf_dirs_group = Adw.PreferencesGroup()
         self.lf_dirs_group.set_visible(False)
@@ -644,6 +719,72 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         lf_box.append(self.lf_files_group)
 
         return self._wrap_scrolled_clamp(lf_box)
+
+    # ==================== Page 6: Trash Manager ====================
+
+    def _build_trash_page(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.add_css_class("card")
+        card.add_css_class("summary-card")
+        box.append(card)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        card.append(top)
+
+        text_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        text_col.set_hexpand(True)
+        top.append(text_col)
+
+        self.trash_title_lbl = Gtk.Label()
+        self.trash_title_lbl.set_xalign(0.0)
+        self.trash_title_lbl.add_css_class("section-heading")
+        text_col.append(self.trash_title_lbl)
+
+        self.trash_summary_lbl = Gtk.Label()
+        self.trash_summary_lbl.set_xalign(0.0)
+        self.trash_summary_lbl.add_css_class("dim-label")
+        text_col.append(self.trash_summary_lbl)
+
+        self.trash_refresh_btn = Gtk.Button()
+        self.trash_refresh_btn.set_valign(Gtk.Align.CENTER)
+        self.trash_refresh_btn.add_css_class("pill")
+        self.trash_refresh_btn.connect("clicked", lambda _b: self._refresh_trash_async())
+        top.append(self.trash_refresh_btn)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        card.append(actions)
+
+        self.trash_restore_btn = Gtk.Button()
+        self.trash_restore_btn.add_css_class("suggested-action")
+        self.trash_restore_btn.add_css_class("pill")
+        self.trash_restore_btn.set_sensitive(False)
+        self.trash_restore_btn.connect("clicked", self._on_trash_restore_clicked)
+        actions.append(self.trash_restore_btn)
+
+        self.trash_delete_btn = Gtk.Button()
+        self.trash_delete_btn.add_css_class("destructive-action")
+        self.trash_delete_btn.add_css_class("pill")
+        self.trash_delete_btn.set_sensitive(False)
+        self.trash_delete_btn.connect("clicked", self._on_trash_delete_clicked)
+        actions.append(self.trash_delete_btn)
+
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        actions.append(spacer)
+
+        self.trash_empty_btn = Gtk.Button()
+        self.trash_empty_btn.add_css_class("destructive-action")
+        self.trash_empty_btn.add_css_class("pill")
+        self.trash_empty_btn.set_sensitive(False)
+        self.trash_empty_btn.connect("clicked", self._on_trash_empty_clicked)
+        actions.append(self.trash_empty_btn)
+
+        self.trash_group = Adw.PreferencesGroup()
+        box.append(self.trash_group)
+
+        return self._wrap_scrolled_clamp(box)
 
     # ==================== Page 6: Disk Health (S.M.A.R.T.) ====================
 
@@ -692,6 +833,12 @@ class PurgeKitWindow(Adw.ApplicationWindow):
 
         self.dh_disks_group = Adw.PreferencesGroup()
         box.append(self.dh_disks_group)
+
+        self.dh_disclaimer_lbl = Gtk.Label()
+        self.dh_disclaimer_lbl.set_xalign(0.0)
+        self.dh_disclaimer_lbl.set_wrap(True)
+        self.dh_disclaimer_lbl.add_css_class("dim-label")
+        box.append(self.dh_disclaimer_lbl)
 
         return self._wrap_scrolled_clamp(box)
 
@@ -901,6 +1048,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
 
         threading.Thread(target=worker, daemon=True).start()
         self._refresh_disks_async()
+        self._refresh_trash_async()
 
     def _on_home_usage_loaded(self, usage: HomeUsageSummary) -> bool:
         self.home_usage = usage
@@ -966,6 +1114,10 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.home_usage_title_lbl.set_label(self.tr.t("home_usage_title"))
         self._refresh_home_usage_labels()
 
+        self.maint_title_lbl.set_label(self.tr.t("maint_title"))
+        self.btn_export_history.set_label(self.tr.t("maint_btn_export"))
+        self._refresh_maintenance_card()
+
         self.overview_cats_group.set_title(self.tr.t("overview_categories_title"))
         self.overview_cats_group.set_description(self.tr.t("overview_categories_desc"))
 
@@ -1009,6 +1161,26 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.lf_scan_button.set_label(
             self.tr.t("btn_scanning") if self.lf_busy else self.tr.t("btn_scan")
         )
+        self.lf_cancel_button.set_label(self.tr.t("lf_btn_cancel"))
+        self.lf_search_entry.set_placeholder_text(self.tr.t("lf_search_placeholder"))
+        self.lf_trash_selected_btn.set_label(self.tr.t("lf_btn_trash_selected"))
+        kind_labels = [
+            self.tr.t("lf_filter_all") if k == "all" else self.tr.t(f"kind_{k}")
+            for k in KIND_FILTER_KEYS
+        ]
+        sel_kind = self.lf_kind_dropdown.get_selected()
+        self.lf_kind_dropdown.set_model(Gtk.StringList.new(kind_labels))
+        self.lf_kind_dropdown.set_selected(sel_kind)
+
+        sort_labels = [
+            self.tr.t("lf_sort_size"),
+            self.tr.t("lf_sort_newest"),
+            self.tr.t("lf_sort_oldest"),
+        ]
+        sel_sort = self.lf_sort_dropdown.get_selected()
+        self.lf_sort_dropdown.set_model(Gtk.StringList.new(sort_labels))
+        self.lf_sort_dropdown.set_selected(sel_sort)
+
         self.lf_dirs_group.set_title(self.tr.t("lf_top_dirs_title"))
         self.lf_dirs_group.set_description(self.tr.t("lf_top_dirs_desc"))
         self.lf_files_group.set_title(self.tr.t("lf_files_title"))
@@ -1018,10 +1190,19 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         elif self.lf_report is not None and not self.lf_busy:
             self._render_large_files_report()
 
+        # Trash Manager page
+        self.trash_title_lbl.set_label(self.tr.t("trash_title"))
+        self.trash_refresh_btn.set_label(self.tr.t("btn_refresh"))
+        self.trash_restore_btn.set_label(self.tr.t("trash_btn_restore"))
+        self.trash_delete_btn.set_label(self.tr.t("trash_btn_delete"))
+        self.trash_empty_btn.set_label(self.tr.t("trash_btn_empty"))
+        self._render_trash_list()
+
         # Disk Health page
         self.dh_title_lbl.set_label(self.tr.t("dh_title"))
         self.dh_subtitle_lbl.set_label(self.tr.t("dh_subtitle"))
         self.dh_refresh_btn.set_label(self.tr.t("btn_refresh"))
+        self.dh_disclaimer_lbl.set_label(self.tr.t("dh_disclaimer"))
         self.dh_missing_lbl.set_label(
             f"{self.tr.t('dh_missing_title')}: {self.tr.t('dh_missing_desc')}"
         )
@@ -1226,6 +1407,9 @@ class PurgeKitWindow(Adw.ApplicationWindow):
                 item.scanned = True
 
         self.has_scanned = True
+        total_bytes = sum(i.bytes for i in self.items.values())
+        total_files = sum(i.files for i in self.items.values())
+        self.state_store.record_scan_event(total_bytes, total_files)
         self._set_busy(False)
         return False
 
@@ -1326,9 +1510,45 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self._set_busy(False)
 
         if summary:
+            failed = len(summary.errors) + len(summary.skipped_running) + (
+                1 if summary.auth_cancelled else 0
+            )
+            self.state_store.record_clean_event(
+                summary.freed_bytes,
+                summary.deleted_files,
+                failed,
+                summary.delete_mode,
+            )
+            self._refresh_maintenance_card()
+            self._refresh_trash_async()
             self._show_result_summary_dialog(summary)
 
         return False
+
+    def _refresh_maintenance_card(self) -> None:
+        st = self.state_store.load_maintenance_state()
+        never = self.tr.t("maint_never")
+        last_scan = st.get("last_scan_utc") or never
+        last_clean = st.get("last_clean_utc") or never
+        self.maint_stats_lbl.set_label(
+            self.tr.t(
+                "maint_stats",
+                last_scan=last_scan,
+                last_clean=last_clean,
+                files=st.get("total_cleaned_files", 0),
+                size=format_bytes(int(st.get("total_freed_bytes", 0))),
+                failed=st.get("total_failed_ops", 0),
+            )
+        )
+
+    def _on_export_history_clicked(self, _btn: Gtk.Button) -> None:
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        dest = Path.home() / f"purgekit-history-{stamp}.json"
+        try:
+            self.state_store.export_all_history(dest)
+            self._show_toast(self.tr.t("maint_exported_toast", path=str(dest)))
+        except Exception as exc:
+            self._show_toast(self.tr.t("toast_error", err=str(exc)))
 
     def _show_result_summary_dialog(self, summary: CleanSummary) -> None:
         issue_parts: List[str] = []
@@ -1364,7 +1584,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         dialog.set_close_response("ok")
         dialog.present()
 
-    # ==================== Large Files ====================
+    # ==================== Large Files (Cancellable + Filter/Sort/Multi-Select) ====================
 
     def _on_lf_scan_clicked(self, _button: Gtk.Button) -> None:
         if self.lf_busy:
@@ -1373,20 +1593,46 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         min_mb = THRESHOLD_MB_OPTIONS[idx] if 0 <= idx < len(THRESHOLD_MB_OPTIONS) else 100
 
         self.lf_busy = True
+        self.lf_cancel_event = threading.Event()
+        cancel_ev = self.lf_cancel_event
         self.lf_scan_button.set_sensitive(False)
         self.lf_scan_button.set_label(self.tr.t("btn_scanning"))
+        self.lf_cancel_button.set_visible(True)
         self.lf_status_label.set_label(self.tr.t("lf_scanning"))
         self.lf_progress.pulse()
         GLib.timeout_add(120, self._pulse_lf_progress)
 
+        def on_prog(scanned: int, found: int, inaccessible: int) -> None:
+            GLib.idle_add(self._on_lf_progress_update, scanned, found, inaccessible)
+
         def worker() -> None:
             try:
-                report = self.backend.scan_large_files(min_mb=min_mb)
-                GLib.idle_add(self._on_lf_scan_complete, report, None)
+                report = self.backend.scan_large_files(
+                    min_mb=min_mb, on_progress=on_prog, cancel_event=cancel_ev
+                )
+                GLib.idle_add(
+                    self._on_lf_scan_complete, report, cancel_ev.is_set(), None
+                )
             except Exception as exc:
-                GLib.idle_add(self._on_lf_scan_complete, None, str(exc))
+                GLib.idle_add(self._on_lf_scan_complete, None, False, str(exc))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _on_lf_cancel_clicked(self, _button: Gtk.Button) -> None:
+        if self.lf_cancel_event is not None:
+            self.lf_cancel_event.set()
+
+    def _on_lf_progress_update(self, scanned: int, found: int, inaccessible: int) -> bool:
+        if self.lf_busy:
+            self.lf_status_label.set_label(
+                self.tr.t(
+                    "lf_progress",
+                    scanned=scanned,
+                    found=found,
+                    inaccessible=inaccessible,
+                )
+            )
+        return False
 
     def _pulse_lf_progress(self) -> bool:
         if not self.lf_busy:
@@ -1395,13 +1641,21 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         return True
 
     def _on_lf_scan_complete(
-        self, report: Optional[LargeFilesReport], error: Optional[str]
+        self,
+        report: Optional[LargeFilesReport],
+        cancelled: bool,
+        error: Optional[str],
     ) -> bool:
         self.lf_busy = False
+        self.lf_cancel_event = None
         self.lf_scan_button.set_sensitive(True)
         self.lf_scan_button.set_label(self.tr.t("btn_scan"))
-        self.lf_progress.set_fraction(1.0)
+        self.lf_cancel_button.set_visible(False)
+        self.lf_progress.set_fraction(0.0 if cancelled else 1.0)
 
+        if cancelled:
+            self.lf_status_label.set_label(self.tr.t("lf_cancelled"))
+            return False
         if error:
             self._show_toast(self.tr.t("toast_error", err=error))
             return False
@@ -1432,6 +1686,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
                     "lf_summary",
                     count=len(report.files),
                     scanned=report.scanned_files,
+                    inaccessible=report.inaccessible_count,
                     symlinks=report.skipped_symlinks,
                 )
             )
@@ -1454,9 +1709,36 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             self.lf_dirs_group.add(row)
             self.lf_dir_rows.append(row)
 
-        self.lf_files_group.set_visible(bool(report.files))
-        for f in report.files:
+        # Apply search, kind filter, and sort
+        query = self.lf_search_entry.get_text().strip().lower()
+        kind_idx = self.lf_kind_dropdown.get_selected()
+        kind_filter = (
+            KIND_FILTER_KEYS[kind_idx] if 0 <= kind_idx < len(KIND_FILTER_KEYS) else "all"
+        )
+        sort_idx = self.lf_sort_dropdown.get_selected()
+
+        filtered = [
+            f
+            for f in report.files
+            if (kind_filter == "all" or f.kind == kind_filter)
+            and (not query or query in f.name.lower() or query in f.path.lower())
+        ]
+        if sort_idx == 1:
+            filtered.sort(key=lambda x: x.modified_epoch, reverse=True)
+        elif sort_idx == 2:
+            filtered.sort(key=lambda x: x.modified_epoch)
+        else:
+            filtered.sort(key=lambda x: x.size_bytes, reverse=True)
+
+        self.lf_files_group.set_visible(bool(filtered))
+        for f in filtered:
             row = Adw.ActionRow()
+            check = Gtk.CheckButton()
+            check.set_active(f.selected)
+            check.set_valign(Gtk.Align.CENTER)
+            check.connect("toggled", self._on_lf_item_toggled, f)
+            row.add_prefix(check)
+
             row.set_title(f.name)
             rel_path = f.path.replace(home_str, "~", 1)
             row.set_subtitle(rel_path)
@@ -1489,6 +1771,202 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             row.add_suffix(suffix)
             self.lf_files_group.add(row)
             self.lf_file_rows.append(row)
+
+        self._refresh_lf_trash_selected_btn()
+
+    def _on_lf_item_toggled(self, check: Gtk.CheckButton, item: LargeFileItem) -> None:
+        item.selected = check.get_active()
+        self._refresh_lf_trash_selected_btn()
+
+    def _refresh_lf_trash_selected_btn(self) -> None:
+        has_sel = bool(self.lf_report and any(f.selected for f in self.lf_report.files))
+        self.lf_trash_selected_btn.set_sensitive(has_sel)
+
+    def _on_lf_trash_selected_clicked(self, _btn: Gtk.Button) -> None:
+        if not self.lf_report:
+            return
+        targets = [f for f in self.lf_report.files if f.selected]
+        if not targets:
+            return
+        moved_bytes = 0
+        moved_count = 0
+        for item in targets:
+            try:
+                moved_bytes += self.backend.trash_file(item.path)
+                moved_count += 1
+                self.lf_report.files.remove(item)
+            except Exception as exc:
+                self._show_toast(self.tr.t("toast_error", err=str(exc)))
+        self._render_large_files_report()
+        self._refresh_trash_async()
+        if moved_count:
+            self._show_toast(
+                self.tr.t(
+                    "toast_file_trashed",
+                    name=f"{moved_count}",
+                    size=format_bytes(moved_bytes),
+                )
+            )
+
+    # ==================== Trash Manager ====================
+
+    def _refresh_trash_async(self) -> None:
+        def worker() -> None:
+            try:
+                rep = self.backend.list_trash()
+                GLib.idle_add(self._on_trash_loaded, rep, None)
+            except Exception as exc:
+                GLib.idle_add(self._on_trash_loaded, None, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_trash_loaded(
+        self, rep: Optional[TrashListReport], error: Optional[str]
+    ) -> bool:
+        if error:
+            self._show_toast(self.tr.t("toast_error", err=error))
+            return False
+        assert rep is not None
+        self.trash_report = rep
+        self._render_trash_list()
+        return False
+
+    def _render_trash_list(self) -> None:
+        self._clear_group_rows(self.trash_group, self.trash_rows)
+        rep = self.trash_report
+        self.trash_summary_lbl.set_label(
+            self.tr.t(
+                "trash_summary",
+                count=rep.total_items,
+                size=format_bytes(rep.total_bytes),
+            )
+        )
+        self.trash_empty_btn.set_sensitive(rep.total_items > 0)
+
+        if not rep.items:
+            row = Adw.ActionRow()
+            row.set_title(self.tr.t("trash_empty_state"))
+            self.trash_group.add(row)
+            self.trash_rows.append(row)
+            self._refresh_trash_action_buttons()
+            return
+
+        home_str = str(Path.home())
+        for item in rep.items:
+            row = Adw.ActionRow()
+            check = Gtk.CheckButton()
+            check.set_active(item.selected)
+            check.set_valign(Gtk.Align.CENTER)
+            check.connect("toggled", self._on_trash_item_toggled, item)
+            row.add_prefix(check)
+            row.set_activatable_widget(check)
+
+            row.set_title(item.name)
+            if item.has_valid_info:
+                orig_disp = item.original_path.replace(home_str, "~", 1)
+                row.set_subtitle(f"{orig_disp}  •  {item.deletion_date}")
+            else:
+                row.set_subtitle(f"⚠ {self.tr.t('trash_missing_info')}")
+
+            size_lbl = Gtk.Label(label=format_bytes(item.size_bytes))
+            size_lbl.add_css_class("size-label")
+            size_lbl.set_xalign(1.0)
+            row.add_suffix(size_lbl)
+
+            self.trash_group.add(row)
+            self.trash_rows.append(row)
+
+        self._refresh_trash_action_buttons()
+
+    def _on_trash_item_toggled(self, check: Gtk.CheckButton, item: TrashEntry) -> None:
+        item.selected = check.get_active()
+        self._refresh_trash_action_buttons()
+
+    def _refresh_trash_action_buttons(self) -> None:
+        selected = [i for i in self.trash_report.items if i.selected]
+        self.trash_restore_btn.set_sensitive(any(i.has_valid_info for i in selected))
+        self.trash_delete_btn.set_sensitive(bool(selected))
+
+    def _on_trash_restore_clicked(self, _btn: Gtk.Button) -> None:
+        names = [i.name for i in self.trash_report.items if i.selected and i.has_valid_info]
+        if not names:
+            return
+        try:
+            res = self.backend.restore_trash(names)
+            self._show_toast(
+                self.tr.t("trash_restored_toast", count=res.get("processed", 0))
+            )
+            for err in res.get("errors", [])[:2]:
+                self._show_toast(self.tr.t("toast_error", err=err))
+        except Exception as exc:
+            self._show_toast(self.tr.t("toast_error", err=str(exc)))
+        self._refresh_trash_async()
+
+    def _on_trash_delete_clicked(self, _btn: Gtk.Button) -> None:
+        names = [i.name for i in self.trash_report.items if i.selected]
+        if not names:
+            return
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading=self.tr.t("trash_confirm_delete_title"),
+            body=self.tr.t("trash_confirm_delete_body", count=len(names)),
+        )
+        dialog.add_response("cancel", self.tr.t("confirm_cancel"))
+        dialog.add_response("delete", self.tr.t("trash_btn_delete"))
+        dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.connect("response", self._on_trash_delete_confirmed, names)
+        dialog.present()
+
+    def _on_trash_delete_confirmed(
+        self, _dlg: Adw.MessageDialog, response: str, names: List[str]
+    ) -> None:
+        if response != "delete":
+            return
+        try:
+            res = self.backend.delete_trash(names)
+            self._show_toast(
+                self.tr.t(
+                    "trash_deleted_toast",
+                    count=res.get("processed", 0),
+                    size=format_bytes(int(res.get("freed_bytes", 0))),
+                )
+            )
+        except Exception as exc:
+            self._show_toast(self.tr.t("toast_error", err=str(exc)))
+        self._refresh_trash_async()
+
+    def _on_trash_empty_clicked(self, _btn: Gtk.Button) -> None:
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading=self.tr.t("trash_confirm_empty_title"),
+            body=self.tr.t(
+                "trash_confirm_empty_body",
+                size=format_bytes(self.trash_report.total_bytes),
+            ),
+        )
+        dialog.add_response("cancel", self.tr.t("confirm_cancel"))
+        dialog.add_response("empty", self.tr.t("trash_btn_empty"))
+        dialog.set_response_appearance("empty", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.connect("response", self._on_trash_empty_confirmed)
+        dialog.present()
+
+    def _on_trash_empty_confirmed(self, _dlg: Adw.MessageDialog, response: str) -> None:
+        if response != "empty":
+            return
+        try:
+            res = self.backend.empty_trash()
+            self._show_toast(
+                self.tr.t(
+                    "trash_deleted_toast",
+                    count=res.get("processed", 0),
+                    size=format_bytes(int(res.get("freed_bytes", 0))),
+                )
+            )
+        except Exception as exc:
+            self._show_toast(self.tr.t("toast_error", err=str(exc)))
+        self._refresh_trash_async()
 
     def _on_open_folder(self, _btn: Gtk.Button, folder_path: str) -> None:
         if folder_path and os.path.isdir(folder_path):
@@ -1559,17 +2037,33 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             subtitle_parts = [f"{format_bytes(disk.size_bytes)} • {media} • {disk.transport}"]
 
             if health is not None:
+                prev = self.disk_prev_snapshot.get(disk.device_path)
+                hist_len = len(self.state_store.get_smart_history(disk.device_path))
+
+                def fmt_delta(cur: Optional[int], key: str, suffix_str: str = "") -> str:
+                    if cur is None or not prev or prev.get(key) is None:
+                        return ""
+                    diff = cur - int(prev[key])
+                    if diff == 0:
+                        return ""
+                    sign = "+" if diff > 0 else ""
+                    return f" ({sign}{diff}{suffix_str})"
+
                 if health.smart_unsupported:
                     subtitle_parts.append(self.tr.t("dh_unsupported_msg"))
                 elif health.ok:
                     metrics: List[str] = []
                     if health.temperature_c is not None:
-                        metrics.append(self.tr.t("dh_metric_temp", val=health.temperature_c))
+                        metrics.append(
+                            self.tr.t("dh_metric_temp", val=health.temperature_c)
+                            + fmt_delta(health.temperature_c, "temperature_c", " °C")
+                        )
                     if health.power_on_hours is not None:
                         metrics.append(self.tr.t("dh_metric_hours", val=health.power_on_hours))
                     if health.nvme_remaining_life_pct is not None:
                         metrics.append(
                             self.tr.t("dh_metric_nvme_life", val=health.nvme_remaining_life_pct)
+                            + fmt_delta(health.nvme_remaining_life_pct, "nvme_remaining_life_pct", "%")
                         )
                     if health.nvme_available_spare_pct is not None:
                         metrics.append(
@@ -1578,11 +2072,17 @@ class PurgeKitWindow(Adw.ApplicationWindow):
                     if health.sata_reallocated_sectors is not None:
                         metrics.append(
                             self.tr.t("dh_metric_sata_realloc", val=health.sata_reallocated_sectors)
+                            + fmt_delta(
+                                health.sata_reallocated_sectors, "sata_reallocated_sectors"
+                            )
                         )
                     if health.sata_pending_sectors is not None:
                         metrics.append(
                             self.tr.t("dh_metric_sata_pending", val=health.sata_pending_sectors)
+                            + fmt_delta(health.sata_pending_sectors, "sata_pending_sectors")
                         )
+                    if hist_len > 0:
+                        metrics.append(self.tr.t("dh_history_count", count=hist_len))
                     if metrics:
                         subtitle_parts.append(" • ".join(metrics))
                 elif health.error:
@@ -1643,6 +2143,9 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             self.smartctl_installed = False
             self.dh_missing_banner.set_visible(True)
 
+        if result.ok and not result.smart_unsupported:
+            prev = self.state_store.record_smart_snapshot(result)
+            self.disk_prev_snapshot[result.device] = prev
         self.disk_health_cache[result.device] = result
         self._render_disks_list()
         return False

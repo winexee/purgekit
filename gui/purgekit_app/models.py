@@ -1,4 +1,4 @@
-"""Data models for PurgeKit catalog, scan/clean results, large files, disk health, and home usage."""
+"""Data models for PurgeKit catalog, scan/clean results, large files, trash, disk health, and home usage."""
 
 from dataclasses import dataclass, field
 from typing import List, Optional
@@ -37,6 +37,8 @@ class LargeFileItem:
     name: str
     size_bytes: int
     kind: str
+    modified_epoch: int = 0
+    selected: bool = False
 
 
 @dataclass
@@ -50,9 +52,30 @@ class TopDirItem:
 @dataclass
 class LargeFilesReport:
     scanned_files: int = 0
+    inaccessible_count: int = 0
     skipped_symlinks: int = 0
+    deduplicated_hardlinks: int = 0
     files: List[LargeFileItem] = field(default_factory=list)
     top_dirs: List[TopDirItem] = field(default_factory=list)
+
+
+@dataclass
+class TrashEntry:
+    name: str
+    original_path: str
+    deletion_date: str
+    size_bytes: int
+    is_dir: bool
+    has_valid_info: bool
+    selected: bool = False
+
+
+@dataclass
+class TrashListReport:
+    total_bytes: int = 0
+    total_items: int = 0
+    items: List[TrashEntry] = field(default_factory=list)
+    errors: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -66,8 +89,8 @@ class HomeUsageSummary:
 
 @dataclass
 class PhysicalDisk:
-    name: str  # e.g. "nvme0n1"
-    device_path: str  # e.g. "/dev/nvme0n1"
+    name: str
+    device_path: str
     model: str
     size_bytes: int
     rotational: bool

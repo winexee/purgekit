@@ -167,5 +167,48 @@ class TestSmartParser(unittest.TestCase):
         self.assertEqual(vm.status, "unsupported")
 
 
+class TestLocalStateStore(unittest.TestCase):
+    def test_smart_and_maintenance_history_and_export(self) -> None:
+        from purgekit_app.models import DiskHealthResult
+        from purgekit_app.state_store import LocalStateStore
+
+        with tempfile.TemporaryDirectory() as td:
+            store = LocalStateStore(state_dir=Path(td))
+            first = DiskHealthResult(
+                device="/dev/nvme0n1",
+                ok=True,
+                status="healthy",
+                temperature_c=36,
+                nvme_remaining_life_pct=98,
+            )
+            prev1 = store.record_smart_snapshot(first)
+            self.assertIsNone(prev1)
+
+            second = DiskHealthResult(
+                device="/dev/nvme0n1",
+                ok=True,
+                status="healthy",
+                temperature_c=39,
+                nvme_remaining_life_pct=97,
+            )
+            prev2 = store.record_smart_snapshot(second)
+            self.assertIsNotNone(prev2)
+            assert prev2 is not None
+            self.assertEqual(prev2["temperature_c"], 36)
+            self.assertEqual(len(store.get_smart_history("/dev/nvme0n1")), 2)
+
+            store.record_scan_event(1024 * 1024, 15)
+            st = store.record_clean_event(512 * 1024, 10, 1, "trash")
+            self.assertEqual(st["total_cleaned_files"], 10)
+            self.assertEqual(st["total_failed_ops"], 1)
+
+            export_file = Path(td) / "export.json"
+            store.export_all_history(export_file)
+            exported = json.loads(export_file.read_text(encoding="utf-8"))
+            self.assertEqual(exported["telemetry"], "none")
+            self.assertIn("/dev/nvme0n1", exported["smart_history"])
+            self.assertEqual(exported["maintenance"]["total_cleaned_files"], 10)
+
+
 if __name__ == "__main__":
     unittest.main()

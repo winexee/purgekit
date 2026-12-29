@@ -14,7 +14,13 @@ use std::process::ExitCode;
 use purgekit_core::disk_health::list_physical_disks_json;
 use purgekit_core::fs_guard::{move_file_to_trash, DeleteMode};
 use purgekit_core::json_codec::escape_json;
-use purgekit_core::large_files::{analyze_large_files, large_files_report_to_json};
+use purgekit_core::large_files::{
+    analyze_large_files_with_progress, large_files_report_to_json,
+};
+use purgekit_core::trash_manager::{
+    delete_trash_items_permanently, empty_trash, list_trash_items, restore_trash_items,
+    trash_list_to_json, trash_op_to_json,
+};
 use purgekit_core::{
     catalog_to_json, clean_results_to_json, clean_user_items, is_valid_item_id, scan_catalog,
     scan_results_to_json,
@@ -145,6 +151,7 @@ fn main() -> ExitCode {
         }
         "large-files" => {
             let mut min_mb: u64 = 100;
+            let mut emit_progress = false;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -157,6 +164,10 @@ fn main() -> ExitCode {
                             }
                         }
                         i += 2;
+                    }
+                    "--progress" => {
+                        emit_progress = true;
+                        i += 1;
                     }
                     other => {
                         eprintln!("Unknown argument for large-files: {other}");
@@ -171,8 +182,71 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let report = analyze_large_files(&home, min_mb * 1024 * 1024, 100, 15);
+            let report = analyze_large_files_with_progress(
+                &home,
+                min_mb * 1024 * 1024,
+                200,
+                15,
+                emit_progress,
+            );
             println!("{}", large_files_report_to_json(&report));
+            ExitCode::SUCCESS
+        }
+        "trash-list" => {
+            let home = match resolve_home_dir() {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            println!("{}", trash_list_to_json(&list_trash_items(&home)));
+            ExitCode::SUCCESS
+        }
+        "trash-restore" => {
+            if args.len() < 3 || args[1] != "--names" {
+                eprintln!("Usage: purgekit-cli trash-restore --names <n1> [n2...]");
+                return ExitCode::from(2);
+            }
+            let home = match resolve_home_dir() {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let names: Vec<String> = args[2..].to_vec();
+            println!("{}", trash_op_to_json(&restore_trash_items(&home, &names)));
+            ExitCode::SUCCESS
+        }
+        "trash-delete" => {
+            if args.len() < 3 || args[1] != "--names" {
+                eprintln!("Usage: purgekit-cli trash-delete --names <n1> [n2...]");
+                return ExitCode::from(2);
+            }
+            let home = match resolve_home_dir() {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let names: Vec<String> = args[2..].to_vec();
+            println!(
+                "{}",
+                trash_op_to_json(&delete_trash_items_permanently(&home, &names))
+            );
+            ExitCode::SUCCESS
+        }
+        "trash-empty" => {
+            let home = match resolve_home_dir() {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            println!("{}", trash_op_to_json(&empty_trash(&home)));
             ExitCode::SUCCESS
         }
         "trash-file" => {
