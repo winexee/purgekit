@@ -744,8 +744,27 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    fn is_running_as_root() -> bool {
+        let Ok(status) = fs::read_to_string("/proc/self/status") else {
+            return false;
+        };
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("Uid:") {
+                let mut fields = rest.split_whitespace();
+                let _real = fields.next();
+                return fields.next() == Some("0");
+            }
+        }
+        false
+    }
+
     #[test]
     fn surfaces_permission_denied_errors_in_stats() {
+        if is_running_as_root() {
+            eprintln!("skipping permission test when running as root");
+            return;
+        }
+
         let base = make_temp_dir("perm_err");
         let cache = base.join("cache");
         let locked = cache.join("locked_subdir");
