@@ -3,7 +3,6 @@
 Strictly compatible with GTK 4.8.3 / Libadwaita 1.2.2 (Debian 12, Pardus 23, Ubuntu 24.04+).
 """
 
-import math
 import os
 import subprocess
 import threading
@@ -53,10 +52,6 @@ NAV_PAGES: List[Tuple[str, str, str]] = [
 ]
 
 APP_CSS = """
-.sidebar-pane {
-    border-right: 1px solid alpha(@window_fg_color, 0.08);
-}
-
 .sidebar-footer {
     padding: 8px 14px;
     font-size: 11px;
@@ -132,6 +127,16 @@ APP_CSS = """
     min-width: 110px;
 }
 
+.usage-bar-track {
+    min-height: 16px;
+    border-radius: 8px;
+    background-color: alpha(@window_fg_color, 0.12);
+}
+
+.bar-seg-videos { background-color: #3584E4; min-height: 16px; }
+.bar-seg-downloads { background-color: #2EC27E; min-height: 16px; }
+.bar-seg-other { background-color: #E5A50A; min-height: 16px; }
+
 .legend-dot {
     min-width: 10px;
     min-height: 10px;
@@ -199,8 +204,8 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.latest_release: Optional[UpdateCheckResult] = None
         self.downloaded_deb_dir: Optional[str] = None
 
-        self.set_default_size(1040, 760)
-        self.set_size_request(760, 560)
+        self.set_default_size(1060, 680)
+        self.set_size_request(860, 560)
 
         self._install_css()
         self._build_ui()
@@ -230,25 +235,18 @@ class PurgeKitWindow(Adw.ApplicationWindow):
                 return str(p)
         return None
 
-    # ==================== Main Layout (Adw.Leaflet Sidebar) ====================
+    # ==================== Main Layout (Fixed Horizontal Split) ====================
 
     def _build_ui(self) -> None:
         self.toast_overlay = Adw.ToastOverlay()
         self.set_content(self.toast_overlay)
 
-        # Adw.Leaflet is fully supported on Libadwaita 1.2.2 (Debian 12 / Pardus 23)
-        self.leaflet = Adw.Leaflet()
-        self.leaflet.set_can_unfold(True)
-        self.leaflet.set_can_navigate_back(True)
-        self.toast_overlay.set_child(self.leaflet)
+        # Single full-width HeaderBar on top + never-folding horizontal split below
+        root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.toast_overlay.set_child(root_box)
 
-        # --- Left Sidebar ---
-        sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        sidebar_box.set_size_request(236, -1)
-        sidebar_box.add_css_class("sidebar-pane")
+        header = Adw.HeaderBar()
 
-        sidebar_header = Adw.HeaderBar()
-        sidebar_header.set_show_end_title_buttons(False)
         brand_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         svg_path = self._find_logo_svg()
         if svg_path:
@@ -260,13 +258,39 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         brand_lbl = Gtk.Label(label="PurgeKit")
         brand_lbl.add_css_class("heading")
         brand_box.append(brand_lbl)
-        sidebar_header.set_title_widget(brand_box)
-        sidebar_box.append(sidebar_header)
+        header.pack_start(brand_box)
+
+        self.page_title_widget = Adw.WindowTitle(title="PurgeKit", subtitle="")
+        header.set_title_widget(self.page_title_widget)
+
+        self.lang_button = Gtk.Button(label="TR")
+        self.lang_button.connect("clicked", self._on_toggle_language)
+        header.pack_end(self.lang_button)
+
+        self.theme_button = Gtk.Button(icon_name="weather-clear-night-symbolic")
+        self.theme_button.connect("clicked", self._on_toggle_theme)
+        header.pack_end(self.theme_button)
+
+        root_box.append(header)
+
+        # Fixed horizontal split: Sidebar (230px) | Separator | Content Stack (hexpand)
+        self.main_split = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self.main_split.set_hexpand(True)
+        self.main_split.set_vexpand(True)
+        root_box.append(self.main_split)
+
+        # --- Left Sidebar (fixed width, never expands to steal content width) ---
+        self.sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.sidebar_box.set_size_request(230, -1)
+        self.sidebar_box.set_hexpand(False)
+        self.sidebar_box.set_vexpand(True)
+        self.sidebar_box.add_css_class("sidebar-pane")
 
         sidebar_scroll = Gtk.ScrolledWindow()
         sidebar_scroll.set_vexpand(True)
+        sidebar_scroll.set_hexpand(False)
         sidebar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sidebar_box.append(sidebar_scroll)
+        self.sidebar_box.append(sidebar_scroll)
 
         self.nav_listbox = Gtk.ListBox()
         self.nav_listbox.add_css_class("navigation-sidebar")
@@ -295,33 +319,19 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.sidebar_footer_label = Gtk.Label()
         self.sidebar_footer_label.set_xalign(0.0)
         self.sidebar_footer_label.add_css_class("sidebar-footer")
-        sidebar_box.append(self.sidebar_footer_label)
+        self.sidebar_box.append(self.sidebar_footer_label)
 
-        self.leaflet.append(sidebar_box)
+        self.main_split.append(self.sidebar_box)
 
-        # --- Right Content Area ---
-        right_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        right_box.set_hexpand(True)
+        # Thin vertical divider
+        divider = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+        self.main_split.append(divider)
 
-        content_header = Adw.HeaderBar()
-        self.page_title_widget = Adw.WindowTitle(title="PurgeKit", subtitle="")
-        content_header.set_title_widget(self.page_title_widget)
-
-        self.lang_button = Gtk.Button(label="TR")
-        self.lang_button.connect("clicked", self._on_toggle_language)
-        content_header.pack_end(self.lang_button)
-
-        self.theme_button = Gtk.Button(icon_name="weather-clear-night-symbolic")
-        self.theme_button.connect("clicked", self._on_toggle_theme)
-        content_header.pack_end(self.theme_button)
-
-        right_box.append(content_header)
-
+        # --- Right Content Pane (always visible & expanding) ---
         self.stack = Gtk.Stack()
         self.stack.set_vexpand(True)
         self.stack.set_hexpand(True)
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        right_box.append(self.stack)
 
         self.stack.add_named(self._build_overview_page(), "overview")
         self.stack.add_named(self._build_category_page("common"), "common")
@@ -331,8 +341,10 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.stack.add_named(self._build_disk_health_page(), "disk_health")
         self.stack.add_named(self._build_about_page(), "about")
 
-        self.leaflet.append(right_box)
+        self.main_split.append(self.stack)
+
         self.nav_listbox.select_row(self.nav_rows["overview"])
+        self.stack.set_visible_child_name("overview")
 
     def _wrap_scrolled_clamp(self, child: Gtk.Widget) -> Gtk.ScrolledWindow:
         scrolled = Gtk.ScrolledWindow()
@@ -467,10 +479,27 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.home_usage_sub_lbl.add_css_class("dim-label")
         usage_card.append(self.home_usage_sub_lbl)
 
-        self.usage_bar_area = Gtk.DrawingArea()
-        self.usage_bar_area.set_content_height(18)
-        self.usage_bar_area.set_draw_func(self._draw_home_usage_bar)
-        usage_card.append(self.usage_bar_area)
+        self.usage_bar_track = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self.usage_bar_track.add_css_class("usage-bar-track")
+        self.usage_bar_track.set_overflow(Gtk.Overflow.HIDDEN)
+        self.usage_bar_track.set_hexpand(True)
+        usage_card.append(self.usage_bar_track)
+
+        self.seg_videos = Gtk.Box()
+        self.seg_videos.add_css_class("bar-seg-videos")
+        self.usage_bar_track.append(self.seg_videos)
+
+        self.seg_downloads = Gtk.Box()
+        self.seg_downloads.add_css_class("bar-seg-downloads")
+        self.usage_bar_track.append(self.seg_downloads)
+
+        self.seg_other = Gtk.Box()
+        self.seg_other.add_css_class("bar-seg-other")
+        self.usage_bar_track.append(self.seg_other)
+
+        self.seg_free = Gtk.Box()
+        self.seg_free.set_hexpand(True)
+        self.usage_bar_track.append(self.seg_free)
 
         legend_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
         usage_card.append(legend_row)
@@ -513,45 +542,23 @@ class PurgeKitWindow(Adw.ApplicationWindow):
 
         return self._wrap_scrolled_clamp(box)
 
-    def _draw_home_usage_bar(
-        self, _area: Gtk.DrawingArea, cr: object, width: int, height: int
-    ) -> None:
-        if width <= 0 or height <= 0:
-            return
-        r = height / 2.0
-        # Rounded clip path
-        cr.new_sub_path()
-        cr.arc(width - r, r, r, -math.pi / 2, math.pi / 2)
-        cr.arc(r, r, r, math.pi / 2, 3 * math.pi / 2)
-        cr.close_path()
-        cr.clip()
-
-        # Background (Free space)
-        if self.is_dark:
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.14)
-        else:
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.10)
-        cr.rectangle(0, 0, width, height)
-        cr.fill()
-
+    def _update_home_usage_bar(self) -> None:
         total = self.home_usage.total_bytes
+        track_w = max(480, self.usage_bar_track.get_width() or 680)
         if total <= 0:
+            self.seg_videos.set_size_request(0, 16)
+            self.seg_downloads.set_size_request(0, 16)
+            self.seg_other.set_size_request(0, 16)
             return
 
-        segments = [
-            (self.home_usage.videos_bytes, (0.208, 0.518, 0.894)),  # Blue
-            (self.home_usage.downloads_bytes, (0.180, 0.761, 0.494)),  # Green
-            (self.home_usage.other_used_bytes, (0.898, 0.647, 0.039)),  # Amber
-        ]
-        x = 0.0
-        for seg_bytes, (red, green, blue) in segments:
-            if seg_bytes <= 0:
-                continue
-            seg_w = max(2.0, (seg_bytes / total) * width)
-            cr.set_source_rgb(red, green, blue)
-            cr.rectangle(x, 0, seg_w, height)
-            cr.fill()
-            x += seg_w
+        def seg_px(n: int) -> int:
+            if n <= 0:
+                return 0
+            return max(4, int((n / total) * track_w))
+
+        self.seg_videos.set_size_request(seg_px(self.home_usage.videos_bytes), 16)
+        self.seg_downloads.set_size_request(seg_px(self.home_usage.downloads_bytes), 16)
+        self.seg_other.set_size_request(seg_px(self.home_usage.other_used_bytes), 16)
 
     # ==================== Pages 2, 3, 4: Category Pages ====================
 
@@ -892,7 +899,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
     def _on_home_usage_loaded(self, usage: HomeUsageSummary) -> bool:
         self.home_usage = usage
         self._refresh_home_usage_labels()
-        self.usage_bar_area.queue_draw()
+        self._update_home_usage_bar()
         return False
 
     def _refresh_home_usage_labels(self) -> None:
@@ -1128,7 +1135,6 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         else:
             style_mgr.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
             self.theme_button.set_icon_name("weather-clear-night-symbolic")
-        self.usage_bar_area.queue_draw()
 
     def _on_delete_mode_changed(self, btn: Gtk.ToggleButton, mode: str) -> None:
         if btn.get_active():
@@ -1309,7 +1315,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
 
         if usage:
             self.home_usage = usage
-            self.usage_bar_area.queue_draw()
+            self._update_home_usage_bar()
 
         self._set_busy(False)
 
