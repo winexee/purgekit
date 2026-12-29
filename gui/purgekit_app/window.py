@@ -1,10 +1,14 @@
-"""Main PurgeKit GTK 4 / Libadwaita window (compatible with GTK 4.8.3 / Libadwaita 1.2.2)."""
+"""Main PurgeKit GTK 4 / Libadwaita window with left sidebar navigation.
 
+Strictly compatible with GTK 4.8.3 / Libadwaita 1.2.2 (Debian 12, Pardus 23, Ubuntu 24.04+).
+"""
+
+import math
 import os
 import subprocess
 import threading
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import gi
 
@@ -18,15 +22,48 @@ from .i18n import Translator
 from .models import (
     CleanSummary,
     CleanerItemState,
+    DiskHealthResult,
+    HomeUsageSummary,
     LargeFileItem,
     LargeFilesReport,
+    PhysicalDisk,
     format_bytes,
 )
+from .updater import (
+    GITHUB_RELEASES_URL,
+    GITHUB_REPO_URL,
+    LOCAL_RELEASE_NOTES_EN,
+    LOCAL_RELEASE_NOTES_TR,
+    UpdateCheckResult,
+    check_latest_release,
+    download_and_verify_deb,
+    install_verified_deb,
+)
 
-GITHUB_URL = "https://github.com/winexee/purgekit"
 THRESHOLD_MB_OPTIONS = [50, 100, 250, 500]
 
+NAV_PAGES: List[Tuple[str, str, str]] = [
+    ("overview", "nav_overview", "view-grid-symbolic"),
+    ("common", "nav_common", "edit-clear-all-symbolic"),
+    ("system", "nav_system", "system-software-install-symbolic"),
+    ("developer", "nav_developer", "utilities-terminal-symbolic"),
+    ("large_files", "nav_large_files", "drive-harddisk-symbolic"),
+    ("disk_health", "nav_disk_health", "drive-multidisk-symbolic"),
+    ("about", "nav_about", "help-about-symbolic"),
+]
+
 APP_CSS = """
+.sidebar-pane {
+    border-right: 1px solid alpha(@window_fg_color, 0.08);
+}
+
+.sidebar-footer {
+    padding: 8px 14px;
+    font-size: 11px;
+    font-weight: 600;
+    opacity: 0.72;
+}
+
 .summary-card {
     padding: 18px 20px;
     border-radius: 14px;
@@ -35,6 +72,11 @@ APP_CSS = """
 .hero-size {
     font-size: 24px;
     font-weight: 800;
+}
+
+.section-heading {
+    font-size: 16px;
+    font-weight: 700;
 }
 
 .badge-pill {
@@ -52,6 +94,11 @@ APP_CSS = """
 .badge-caution {
     background-color: alpha(@warning_color, 0.18);
     color: @warning_color;
+}
+
+.badge-critical {
+    background-color: alpha(@error_color, 0.18);
+    color: @error_color;
 }
 
 .badge-admin {
@@ -72,9 +119,34 @@ APP_CSS = """
     font-weight: 600;
 }
 
+.info-banner {
+    padding: 12px 14px;
+    border-radius: 10px;
+    background-color: alpha(@accent_color, 0.12);
+    color: @accent_color;
+    font-weight: 600;
+}
+
 .size-label {
     font-weight: 600;
     min-width: 110px;
+}
+
+.legend-dot {
+    min-width: 10px;
+    min-height: 10px;
+    border-radius: 5px;
+}
+
+.dot-videos { background-color: #3584E4; }
+.dot-downloads { background-color: #2EC27E; }
+.dot-other { background-color: #E5A50A; }
+.dot-free { background-color: alpha(@window_fg_color, 0.18); }
+
+.notes-box {
+    padding: 12px 14px;
+    border-radius: 10px;
+    background-color: alpha(@window_fg_color, 0.04);
 }
 """
 
@@ -104,27 +176,40 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.busy = False
         self.lf_busy = False
         self.has_scanned = False
-        self.delete_mode = "trash"  # "trash" (default safe) | "permanent"
+        self.delete_mode = "trash"
+        self.current_page = "overview"
 
         self.items: Dict[str, CleanerItemState] = {}
         self.row_widgets: Dict[str, ItemRowWidgets] = {}
         self.category_groups: Dict[str, Adw.PreferencesGroup] = {}
+        self.overview_cat_rows: Dict[str, Adw.ActionRow] = {}
+        self.nav_labels: Dict[str, Gtk.Label] = {}
+        self.nav_rows: Dict[str, Gtk.ListBoxRow] = {}
 
+        self.home_usage = HomeUsageSummary()
         self.lf_report: Optional[LargeFilesReport] = None
         self.lf_dir_rows: List[Gtk.Widget] = []
         self.lf_file_rows: List[Gtk.Widget] = []
 
-        self.set_default_size(900, 760)
-        self.set_size_request(660, 540)
+        self.disks: List[PhysicalDisk] = []
+        self.smartctl_installed = True
+        self.disk_health_cache: Dict[str, DiskHealthResult] = {}
+        self.disk_rows: List[Gtk.Widget] = []
+
+        self.latest_release: Optional[UpdateCheckResult] = None
+        self.downloaded_deb_dir: Optional[str] = None
+
+        self.set_default_size(1040, 760)
+        self.set_size_request(760, 560)
 
         self._install_css()
         self._build_ui()
         self._load_catalog()
         self._apply_translations()
+        self._load_initial_async_data()
 
     def _install_css(self) -> None:
         provider = Gtk.CssProvider()
-        # Compatible with GTK 4.8.3 (Debian 12 / Pardus 23) and GTK 4.12+ (Ubuntu 24.04 / Debian 13)
         if hasattr(provider, "load_from_string"):
             provider.load_from_string(APP_CSS)
         else:
@@ -135,55 +220,121 @@ class PurgeKitWindow(Adw.ApplicationWindow):
                 display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
             )
 
+    def _find_logo_svg(self) -> Optional[str]:
+        candidates = [
+            self.backend.repo_root / "data" / "tr.purgekit.PurgeKit.svg",
+            Path("/usr/share/icons/hicolor/scalable/apps/tr.purgekit.PurgeKit.svg"),
+        ]
+        for p in candidates:
+            if p.is_file():
+                return str(p)
+        return None
+
+    # ==================== Main Layout (Adw.Leaflet Sidebar) ====================
+
     def _build_ui(self) -> None:
-        # Compatible with GTK 4.8.3 / Libadwaita 1.2.2
         self.toast_overlay = Adw.ToastOverlay()
         self.set_content(self.toast_overlay)
 
-        root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self.toast_overlay.set_child(root_box)
+        # Adw.Leaflet is fully supported on Libadwaita 1.2.2 (Debian 12 / Pardus 23)
+        self.leaflet = Adw.Leaflet()
+        self.leaflet.set_can_unfold(True)
+        self.leaflet.set_can_navigate_back(True)
+        self.toast_overlay.set_child(self.leaflet)
 
-        # ViewStack (Cleaner + Large Files)
-        self.view_stack = Adw.ViewStack()
-        self.view_stack.set_vexpand(True)
+        # --- Left Sidebar ---
+        sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        sidebar_box.set_size_request(236, -1)
+        sidebar_box.add_css_class("sidebar-pane")
 
-        # HeaderBar with ViewSwitcher
-        header = Adw.HeaderBar()
-        self.view_switcher = Adw.ViewSwitcher()
-        self.view_switcher.set_stack(self.view_stack)
-        self.view_switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
-        header.set_title_widget(self.view_switcher)
+        sidebar_header = Adw.HeaderBar()
+        sidebar_header.set_show_end_title_buttons(False)
+        brand_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        svg_path = self._find_logo_svg()
+        if svg_path:
+            brand_icon = Gtk.Image.new_from_file(svg_path)
+            brand_icon.set_pixel_size(20)
+        else:
+            brand_icon = Gtk.Image.new_from_icon_name("tr.purgekit.PurgeKit")
+        brand_box.append(brand_icon)
+        brand_lbl = Gtk.Label(label="PurgeKit")
+        brand_lbl.add_css_class("heading")
+        brand_box.append(brand_lbl)
+        sidebar_header.set_title_widget(brand_box)
+        sidebar_box.append(sidebar_header)
 
-        self.about_button = Gtk.Button(icon_name="help-about-symbolic")
-        self.about_button.connect("clicked", self._on_about_clicked)
-        header.pack_end(self.about_button)
+        sidebar_scroll = Gtk.ScrolledWindow()
+        sidebar_scroll.set_vexpand(True)
+        sidebar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sidebar_box.append(sidebar_scroll)
+
+        self.nav_listbox = Gtk.ListBox()
+        self.nav_listbox.add_css_class("navigation-sidebar")
+        self.nav_listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.nav_listbox.connect("row-selected", self._on_nav_row_selected)
+        sidebar_scroll.set_child(self.nav_listbox)
+
+        for page_id, label_key, icon_name in NAV_PAGES:
+            row = Gtk.ListBoxRow()
+            row.page_id = page_id  # type: ignore[attr-defined]
+            hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            hbox.set_margin_top(6)
+            hbox.set_margin_bottom(6)
+            hbox.set_margin_start(6)
+            hbox.set_margin_end(6)
+            hbox.append(Gtk.Image.new_from_icon_name(icon_name))
+            lbl = Gtk.Label(label=label_key)
+            lbl.set_xalign(0.0)
+            hbox.append(lbl)
+            row.set_child(hbox)
+            self.nav_listbox.append(row)
+            self.nav_labels[page_id] = lbl
+            self.nav_rows[page_id] = row
+
+        # Bottom sidebar status footer: v1.0.1 • Güvenli
+        self.sidebar_footer_label = Gtk.Label()
+        self.sidebar_footer_label.set_xalign(0.0)
+        self.sidebar_footer_label.add_css_class("sidebar-footer")
+        sidebar_box.append(self.sidebar_footer_label)
+
+        self.leaflet.append(sidebar_box)
+
+        # --- Right Content Area ---
+        right_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        right_box.set_hexpand(True)
+
+        content_header = Adw.HeaderBar()
+        self.page_title_widget = Adw.WindowTitle(title="PurgeKit", subtitle="")
+        content_header.set_title_widget(self.page_title_widget)
 
         self.lang_button = Gtk.Button(label="TR")
         self.lang_button.connect("clicked", self._on_toggle_language)
-        header.pack_end(self.lang_button)
+        content_header.pack_end(self.lang_button)
 
         self.theme_button = Gtk.Button(icon_name="weather-clear-night-symbolic")
         self.theme_button.connect("clicked", self._on_toggle_theme)
-        header.pack_end(self.theme_button)
+        content_header.pack_end(self.theme_button)
 
-        root_box.append(header)
-        root_box.append(self.view_stack)
+        right_box.append(content_header)
 
-        # Build Tab 1: Cleaner (add_titled + set_icon_name works across Libadwaita 1.0 - 1.9)
-        cleaner_page = self._build_cleaner_tab()
-        self.cleaner_stack_page = self.view_stack.add_titled(
-            cleaner_page, "cleaner", "Temizleyici"
-        )
-        self.cleaner_stack_page.set_icon_name("edit-clear-all-symbolic")
+        self.stack = Gtk.Stack()
+        self.stack.set_vexpand(True)
+        self.stack.set_hexpand(True)
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        right_box.append(self.stack)
 
-        # Build Tab 2: Large Files
-        lf_page = self._build_large_files_tab()
-        self.lf_stack_page = self.view_stack.add_titled(
-            lf_page, "large_files", "Büyük Dosyalar"
-        )
-        self.lf_stack_page.set_icon_name("drive-harddisk-symbolic")
+        self.stack.add_named(self._build_overview_page(), "overview")
+        self.stack.add_named(self._build_category_page("common"), "common")
+        self.stack.add_named(self._build_category_page("system"), "system")
+        self.stack.add_named(self._build_category_page("developer"), "developer")
+        self.stack.add_named(self._build_large_files_page(), "large_files")
+        self.stack.add_named(self._build_disk_health_page(), "disk_health")
+        self.stack.add_named(self._build_about_page(), "about")
 
-    def _build_cleaner_tab(self) -> Gtk.Widget:
+        self.leaflet.append(right_box)
+        self.nav_listbox.select_row(self.nav_rows["overview"])
+
+    def _wrap_scrolled_clamp(self, child: Gtk.Widget) -> Gtk.ScrolledWindow:
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_vexpand(True)
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -192,18 +343,22 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         clamp.set_maximum_size(860)
         clamp.set_margin_top(16)
         clamp.set_margin_bottom(24)
-        clamp.set_margin_start(16)
-        clamp.set_margin_end(16)
+        clamp.set_margin_start(18)
+        clamp.set_margin_end(18)
+        clamp.set_child(child)
         scrolled.set_child(clamp)
+        return scrolled
 
-        self.content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
-        clamp.set_child(self.content_box)
+    # ==================== Page 1: Overview ====================
 
-        # --- Top Wise-style Summary Card ---
+    def _build_overview_page(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+
+        # Wise-style Summary Card
         summary_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         summary_card.add_css_class("card")
         summary_card.add_css_class("summary-card")
-        self.content_box.append(summary_card)
+        box.append(summary_card)
 
         top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
         summary_card.append(top_row)
@@ -244,8 +399,8 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.progress_bar.set_fraction(0.0)
         summary_card.append(self.progress_bar)
 
-        # Delete mode selector + quick selection shortcuts
-        controls_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        # Delete mode + quick select controls
+        controls_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         summary_card.append(controls_row)
 
         self.delete_mode_label = Gtk.Label(label="Silme Modu:")
@@ -285,43 +440,157 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.btn_select_none.connect("clicked", self._on_select_none)
         controls_row.append(self.btn_select_none)
 
-        # --- Running App Warning Banner ---
+        # Running App Warning Banner
         self.warning_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.warning_banner.add_css_class("warning-banner")
         self.warning_banner.set_visible(False)
-        warn_icon = Gtk.Image.new_from_icon_name("dialog-warning-symbolic")
-        self.warning_banner.append(warn_icon)
+        self.warning_banner.append(Gtk.Image.new_from_icon_name("dialog-warning-symbolic"))
         self.warning_label = Gtk.Label(label="")
         self.warning_label.set_xalign(0.0)
         self.warning_label.set_wrap(True)
         self.warning_banner.append(self.warning_label)
-        self.content_box.append(self.warning_banner)
+        box.append(self.warning_banner)
 
-        # --- Category Groups ---
-        for cat_key in ("common", "system", "developer"):
-            group = Adw.PreferencesGroup()
-            self.category_groups[cat_key] = group
-            self.content_box.append(group)
+        # --- Colored Horizontal Home Directory Usage Bar Card ---
+        usage_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        usage_card.add_css_class("card")
+        usage_card.add_css_class("summary-card")
+        box.append(usage_card)
 
-        return scrolled
+        self.home_usage_title_lbl = Gtk.Label(label="Ev Dizini Kullanımı")
+        self.home_usage_title_lbl.set_xalign(0.0)
+        self.home_usage_title_lbl.add_css_class("section-heading")
+        usage_card.append(self.home_usage_title_lbl)
 
-    def _build_large_files_tab(self) -> Gtk.Widget:
-        scrolled = Gtk.ScrolledWindow()
-        scrolled.set_vexpand(True)
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.home_usage_sub_lbl = Gtk.Label(label="")
+        self.home_usage_sub_lbl.set_xalign(0.0)
+        self.home_usage_sub_lbl.add_css_class("dim-label")
+        usage_card.append(self.home_usage_sub_lbl)
 
-        clamp = Adw.Clamp()
-        clamp.set_maximum_size(860)
-        clamp.set_margin_top(16)
-        clamp.set_margin_bottom(24)
-        clamp.set_margin_start(16)
-        clamp.set_margin_end(16)
-        scrolled.set_child(clamp)
+        self.usage_bar_area = Gtk.DrawingArea()
+        self.usage_bar_area.set_content_height(18)
+        self.usage_bar_area.set_draw_func(self._draw_home_usage_bar)
+        usage_card.append(self.usage_bar_area)
 
+        legend_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
+        usage_card.append(legend_row)
+
+        self.legend_labels: Dict[str, Gtk.Label] = {}
+        for key, dot_css in (
+            ("videos", "dot-videos"),
+            ("downloads", "dot-downloads"),
+            ("other", "dot-other"),
+            ("free", "dot-free"),
+        ):
+            item_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            dot = Gtk.Box()
+            dot.add_css_class("legend-dot")
+            dot.add_css_class(dot_css)
+            dot.set_valign(Gtk.Align.CENTER)
+            item_box.append(dot)
+            lbl = Gtk.Label(label="")
+            lbl.add_css_class("caption")
+            item_box.append(lbl)
+            legend_row.append(item_box)
+            self.legend_labels[key] = lbl
+
+        # --- Quick Category Overview Group ---
+        self.overview_cats_group = Adw.PreferencesGroup()
+        box.append(self.overview_cats_group)
+
+        for cat_key, icon_name in (
+            ("common", "edit-clear-all-symbolic"),
+            ("system", "system-software-install-symbolic"),
+            ("developer", "utilities-terminal-symbolic"),
+        ):
+            row = Adw.ActionRow()
+            row.set_activatable(True)
+            row.add_prefix(Gtk.Image.new_from_icon_name(icon_name))
+            row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+            row.connect("activated", self._on_overview_cat_activated, cat_key)
+            self.overview_cats_group.add(row)
+            self.overview_cat_rows[cat_key] = row
+
+        return self._wrap_scrolled_clamp(box)
+
+    def _draw_home_usage_bar(
+        self, _area: Gtk.DrawingArea, cr: object, width: int, height: int
+    ) -> None:
+        if width <= 0 or height <= 0:
+            return
+        r = height / 2.0
+        # Rounded clip path
+        cr.new_sub_path()
+        cr.arc(width - r, r, r, -math.pi / 2, math.pi / 2)
+        cr.arc(r, r, r, math.pi / 2, 3 * math.pi / 2)
+        cr.close_path()
+        cr.clip()
+
+        # Background (Free space)
+        if self.is_dark:
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.14)
+        else:
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.10)
+        cr.rectangle(0, 0, width, height)
+        cr.fill()
+
+        total = self.home_usage.total_bytes
+        if total <= 0:
+            return
+
+        segments = [
+            (self.home_usage.videos_bytes, (0.208, 0.518, 0.894)),  # Blue
+            (self.home_usage.downloads_bytes, (0.180, 0.761, 0.494)),  # Green
+            (self.home_usage.other_used_bytes, (0.898, 0.647, 0.039)),  # Amber
+        ]
+        x = 0.0
+        for seg_bytes, (red, green, blue) in segments:
+            if seg_bytes <= 0:
+                continue
+            seg_w = max(2.0, (seg_bytes / total) * width)
+            cr.set_source_rgb(red, green, blue)
+            cr.rectangle(x, 0, seg_w, height)
+            cr.fill()
+            x += seg_w
+
+    # ==================== Pages 2, 3, 4: Category Pages ====================
+
+    def _build_category_page(self, cat_key: str) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+
+        action_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        action_bar.set_halign(Gtk.Align.END)
+        scan_btn = Gtk.Button(label="Tara")
+        scan_btn.add_css_class("suggested-action")
+        scan_btn.add_css_class("pill")
+        scan_btn.connect("clicked", self._on_scan_clicked)
+        action_bar.append(scan_btn)
+
+        clean_btn = Gtk.Button(label="Temizle")
+        clean_btn.add_css_class("destructive-action")
+        clean_btn.add_css_class("pill")
+        clean_btn.connect("clicked", self._on_clean_clicked)
+        action_bar.append(clean_btn)
+        box.append(action_bar)
+
+        group = Adw.PreferencesGroup()
+        self.category_groups[cat_key] = group
+        box.append(group)
+
+        # Store secondary buttons to keep labels/sensitivity synced
+        if not hasattr(self, "extra_scan_buttons"):
+            self.extra_scan_buttons: List[Gtk.Button] = []
+            self.extra_clean_buttons: List[Gtk.Button] = []
+        self.extra_scan_buttons.append(scan_btn)
+        self.extra_clean_buttons.append(clean_btn)
+
+        return self._wrap_scrolled_clamp(box)
+
+    # ==================== Page 5: Large Files ====================
+
+    def _build_large_files_page(self) -> Gtk.Widget:
         lf_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
-        clamp.set_child(lf_box)
 
-        # Top control card
         lf_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         lf_card.add_css_class("card")
         lf_card.add_css_class("summary-card")
@@ -343,7 +612,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.lf_threshold_dropdown = Gtk.DropDown.new_from_strings(
             [f"{mb} MB+" for mb in THRESHOLD_MB_OPTIONS]
         )
-        self.lf_threshold_dropdown.set_selected(1)  # Default: 100 MB+
+        self.lf_threshold_dropdown.set_selected(1)
         lf_top.append(self.lf_threshold_dropdown)
 
         self.lf_scan_button = Gtk.Button(label="Tara")
@@ -356,17 +625,207 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.lf_progress.set_fraction(0.0)
         lf_card.append(self.lf_progress)
 
-        # Top Directories Group
         self.lf_dirs_group = Adw.PreferencesGroup()
         self.lf_dirs_group.set_visible(False)
         lf_box.append(self.lf_dirs_group)
 
-        # Large Files Group
         self.lf_files_group = Adw.PreferencesGroup()
         self.lf_files_group.set_visible(False)
         lf_box.append(self.lf_files_group)
 
-        return scrolled
+        return self._wrap_scrolled_clamp(lf_box)
+
+    # ==================== Page 6: Disk Health (S.M.A.R.T.) ====================
+
+    def _build_disk_health_page(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+
+        header_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        header_card.add_css_class("card")
+        header_card.add_css_class("summary-card")
+        box.append(header_card)
+
+        text_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        text_col.set_hexpand(True)
+        header_card.append(text_col)
+
+        self.dh_title_lbl = Gtk.Label()
+        self.dh_title_lbl.set_xalign(0.0)
+        self.dh_title_lbl.add_css_class("section-heading")
+        text_col.append(self.dh_title_lbl)
+
+        self.dh_subtitle_lbl = Gtk.Label()
+        self.dh_subtitle_lbl.set_xalign(0.0)
+        self.dh_subtitle_lbl.set_wrap(True)
+        self.dh_subtitle_lbl.add_css_class("dim-label")
+        text_col.append(self.dh_subtitle_lbl)
+
+        self.dh_refresh_btn = Gtk.Button(label="Yenile")
+        self.dh_refresh_btn.set_valign(Gtk.Align.CENTER)
+        self.dh_refresh_btn.add_css_class("pill")
+        self.dh_refresh_btn.connect("clicked", lambda _b: self._refresh_disks_async())
+        header_card.append(self.dh_refresh_btn)
+
+        # Missing smartmontools notice card
+        self.dh_missing_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.dh_missing_banner.add_css_class("info-banner")
+        self.dh_missing_banner.set_visible(False)
+        self.dh_missing_banner.append(
+            Gtk.Image.new_from_icon_name("dialog-information-symbolic")
+        )
+        self.dh_missing_lbl = Gtk.Label()
+        self.dh_missing_lbl.set_xalign(0.0)
+        self.dh_missing_lbl.set_wrap(True)
+        self.dh_missing_lbl.set_selectable(True)
+        self.dh_missing_banner.append(self.dh_missing_lbl)
+        box.append(self.dh_missing_banner)
+
+        self.dh_disks_group = Adw.PreferencesGroup()
+        box.append(self.dh_disks_group)
+
+        return self._wrap_scrolled_clamp(box)
+
+    # ==================== Page 7: About & Safe Updater ====================
+
+    def _build_about_page(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+
+        # 1. App Info Card
+        info_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
+        info_card.add_css_class("card")
+        info_card.add_css_class("summary-card")
+        box.append(info_card)
+
+        svg_path = self._find_logo_svg()
+        if svg_path:
+            logo_img = Gtk.Image.new_from_file(svg_path)
+            logo_img.set_pixel_size(76)
+        else:
+            logo_img = Gtk.Image.new_from_icon_name("tr.purgekit.PurgeKit")
+            logo_img.set_pixel_size(76)
+        logo_img.set_valign(Gtk.Align.START)
+        info_card.append(logo_img)
+
+        info_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        info_col.set_hexpand(True)
+        info_card.append(info_col)
+
+        title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        info_col.append(title_row)
+
+        app_name_lbl = Gtk.Label(label="PurgeKit")
+        app_name_lbl.add_css_class("hero-size")
+        title_row.append(app_name_lbl)
+
+        self.about_ver_badge = Gtk.Label()
+        self.about_ver_badge.add_css_class("badge-pill")
+        self.about_ver_badge.add_css_class("badge-admin")
+        self.about_ver_badge.set_valign(Gtk.Align.CENTER)
+        title_row.append(self.about_ver_badge)
+
+        self.about_security_lbl = Gtk.Label()
+        self.about_security_lbl.set_xalign(0.0)
+        self.about_security_lbl.set_wrap(True)
+        self.about_security_lbl.add_css_class("dim-label")
+        info_col.append(self.about_security_lbl)
+
+        links_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        info_col.append(links_row)
+
+        self.about_github_btn = Gtk.LinkButton.new_with_label(GITHUB_REPO_URL, "GitHub Reposu")
+        links_row.append(self.about_github_btn)
+
+        self.about_releases_btn = Gtk.LinkButton.new_with_label(
+            GITHUB_RELEASES_URL, "GitHub Releases"
+        )
+        links_row.append(self.about_releases_btn)
+
+        # 2. Manual Update Check & Safe SHA-256 Updater Card
+        upd_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        upd_card.add_css_class("card")
+        upd_card.add_css_class("summary-card")
+        box.append(upd_card)
+
+        upd_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        upd_card.append(upd_top)
+
+        upd_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        upd_text.set_hexpand(True)
+        upd_top.append(upd_text)
+
+        self.about_upd_title_lbl = Gtk.Label()
+        self.about_upd_title_lbl.set_xalign(0.0)
+        self.about_upd_title_lbl.add_css_class("section-heading")
+        upd_text.append(self.about_upd_title_lbl)
+
+        self.about_upd_desc_lbl = Gtk.Label()
+        self.about_upd_desc_lbl.set_xalign(0.0)
+        self.about_upd_desc_lbl.set_wrap(True)
+        self.about_upd_desc_lbl.add_css_class("dim-label")
+        upd_text.append(self.about_upd_desc_lbl)
+
+        upd_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        upd_btns.set_valign(Gtk.Align.CENTER)
+        upd_top.append(upd_btns)
+
+        self.btn_check_updates = Gtk.Button()
+        self.btn_check_updates.add_css_class("pill")
+        self.btn_check_updates.connect("clicked", self._on_check_updates_clicked)
+        upd_btns.append(self.btn_check_updates)
+
+        self.btn_install_update = Gtk.Button()
+        self.btn_install_update.add_css_class("suggested-action")
+        self.btn_install_update.add_css_class("pill")
+        self.btn_install_update.set_visible(False)
+        self.btn_install_update.connect("clicked", self._on_install_update_clicked)
+        upd_btns.append(self.btn_install_update)
+
+        self.upd_status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.upd_status_row.set_visible(False)
+        upd_card.append(self.upd_status_row)
+
+        self.upd_status_badge = Gtk.Label()
+        self.upd_status_badge.add_css_class("badge-pill")
+        self.upd_status_row.append(self.upd_status_badge)
+
+        self.btn_open_deb_dir = Gtk.Button()
+        self.btn_open_deb_dir.add_css_class("flat")
+        self.btn_open_deb_dir.set_visible(False)
+        self.btn_open_deb_dir.connect(
+            "clicked",
+            lambda _b: self._on_open_folder(_b, self.downloaded_deb_dir or ""),
+        )
+        self.upd_status_row.append(self.btn_open_deb_dir)
+
+        # 3. Release Notes Card
+        notes_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        notes_card.add_css_class("card")
+        notes_card.add_css_class("summary-card")
+        box.append(notes_card)
+
+        self.about_notes_title_lbl = Gtk.Label()
+        self.about_notes_title_lbl.set_xalign(0.0)
+        self.about_notes_title_lbl.add_css_class("section-heading")
+        notes_card.append(self.about_notes_title_lbl)
+
+        self.about_notes_desc_lbl = Gtk.Label()
+        self.about_notes_desc_lbl.set_xalign(0.0)
+        self.about_notes_desc_lbl.add_css_class("dim-label")
+        notes_card.append(self.about_notes_desc_lbl)
+
+        notes_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        notes_frame.add_css_class("notes-box")
+        notes_card.append(notes_frame)
+
+        self.release_notes_label = Gtk.Label()
+        self.release_notes_label.set_xalign(0.0)
+        self.release_notes_label.set_wrap(True)
+        self.release_notes_label.set_selectable(True)
+        notes_frame.append(self.release_notes_label)
+
+        return self._wrap_scrolled_clamp(box)
+
+    # ==================== Catalog & Initial Data ====================
 
     def _load_catalog(self) -> None:
         try:
@@ -394,9 +853,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
 
             admin_badge: Optional[Gtk.Label] = None
             if item.requires_admin:
-                lock_icon = Gtk.Image.new_from_icon_name("changes-prevent-symbolic")
-                suffix_box.append(lock_icon)
-
+                suffix_box.append(Gtk.Image.new_from_icon_name("changes-prevent-symbolic"))
                 admin_badge = Gtk.Label()
                 admin_badge.add_css_class("badge-pill")
                 admin_badge.add_css_class("badge-admin")
@@ -424,28 +881,80 @@ class PurgeKitWindow(Adw.ApplicationWindow):
                 size_label=size_label,
             )
 
+    def _load_initial_async_data(self) -> None:
+        def worker() -> None:
+            usage = self.backend.compute_home_usage()
+            GLib.idle_add(self._on_home_usage_loaded, usage)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self._refresh_disks_async()
+
+    def _on_home_usage_loaded(self, usage: HomeUsageSummary) -> bool:
+        self.home_usage = usage
+        self._refresh_home_usage_labels()
+        self.usage_bar_area.queue_draw()
+        return False
+
+    def _refresh_home_usage_labels(self) -> None:
+        u = self.home_usage
+        used = max(0, u.total_bytes - u.free_bytes)
+        self.home_usage_sub_lbl.set_label(
+            self.tr.t(
+                "home_usage_subtitle",
+                used=format_bytes(used),
+                total=format_bytes(u.total_bytes),
+                free=format_bytes(u.free_bytes),
+            )
+        )
+        self.legend_labels["videos"].set_label(
+            f"{self.tr.t('usage_videos')}: {format_bytes(u.videos_bytes)}"
+        )
+        self.legend_labels["downloads"].set_label(
+            f"{self.tr.t('usage_downloads')}: {format_bytes(u.downloads_bytes)}"
+        )
+        self.legend_labels["other"].set_label(
+            f"{self.tr.t('usage_other')}: {format_bytes(u.other_used_bytes)}"
+        )
+        self.legend_labels["free"].set_label(
+            f"{self.tr.t('usage_free')}: {format_bytes(u.free_bytes)}"
+        )
+
+    # ==================== Translations ====================
+
     def _apply_translations(self) -> None:
         self.set_title(self.tr.t("app_title"))
-        self.cleaner_stack_page.set_title(self.tr.t("tab_cleaner"))
-        self.lf_stack_page.set_title(self.tr.t("tab_large_files"))
+        self.sidebar_footer_label.set_label(self.tr.t("sidebar_footer", ver=__version__))
+
+        for page_id, label_key, _icon in NAV_PAGES:
+            self.nav_labels[page_id].set_label(self.tr.t(label_key))
+
+        self._update_header_title()
 
         self.lang_button.set_label(self.tr.lang.upper())
         self.lang_button.set_tooltip_text(self.tr.t("btn_lang_tooltip"))
         self.theme_button.set_tooltip_text(self.tr.t("btn_theme_tooltip"))
-        self.about_button.set_tooltip_text(self.tr.t("btn_about_tooltip"))
 
-        self.scan_button.set_label(
-            self.tr.t("btn_scanning") if self.busy else self.tr.t("btn_scan")
-        )
-        self.clean_button.set_label(
-            self.tr.t("btn_cleaning") if self.busy else self.tr.t("btn_clean")
-        )
+        scan_lbl = self.tr.t("btn_scanning") if self.busy else self.tr.t("btn_scan")
+        clean_lbl = self.tr.t("btn_cleaning") if self.busy else self.tr.t("btn_clean")
+        self.scan_button.set_label(scan_lbl)
+        self.clean_button.set_label(clean_lbl)
+        for b in self.extra_scan_buttons:
+            b.set_label(scan_lbl)
+        for b in self.extra_clean_buttons:
+            b.set_label(clean_lbl)
+
         self.delete_mode_label.set_label(self.tr.t("delete_mode_label"))
         self.mode_trash_btn.set_label(self.tr.t("mode_trash"))
         self.mode_perm_btn.set_label(self.tr.t("mode_permanent"))
         self.btn_select_recommended.set_label(self.tr.t("btn_select_recommended"))
         self.btn_select_all.set_label(self.tr.t("btn_select_all"))
         self.btn_select_none.set_label(self.tr.t("btn_select_none"))
+
+        self.home_usage_title_lbl.set_label(self.tr.t("home_usage_title"))
+        self._refresh_home_usage_labels()
+
+        self.overview_cats_group.set_title(self.tr.t("overview_categories_title"))
+        self.overview_cats_group.set_description(self.tr.t("overview_categories_desc"))
 
         for cat_key, group in self.category_groups.items():
             group.set_title(self.tr.t(f"cat_{cat_key}_title"))
@@ -482,7 +991,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             else:
                 widgets.size_label.set_label(self.tr.t("not_scanned"))
 
-        # Large Files Tab translations
+        # Large Files page
         self.lf_threshold_label.set_label(self.tr.t("lf_threshold_label"))
         self.lf_scan_button.set_label(
             self.tr.t("btn_scanning") if self.lf_busy else self.tr.t("btn_scan")
@@ -491,13 +1000,47 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.lf_dirs_group.set_description(self.tr.t("lf_top_dirs_desc"))
         self.lf_files_group.set_title(self.tr.t("lf_files_title"))
         self.lf_files_group.set_description(self.tr.t("lf_files_desc"))
-
         if self.lf_report is None and not self.lf_busy:
             self.lf_status_label.set_label(self.tr.t("lf_idle"))
         elif self.lf_report is not None and not self.lf_busy:
             self._render_large_files_report()
 
+        # Disk Health page
+        self.dh_title_lbl.set_label(self.tr.t("dh_title"))
+        self.dh_subtitle_lbl.set_label(self.tr.t("dh_subtitle"))
+        self.dh_refresh_btn.set_label(self.tr.t("btn_refresh"))
+        self.dh_missing_lbl.set_label(
+            f"{self.tr.t('dh_missing_title')}: {self.tr.t('dh_missing_desc')}"
+        )
+        self._render_disks_list()
+
+        # About & Updater page
+        self.about_ver_badge.set_label(self.tr.t("about_version_badge", ver=__version__))
+        self.about_security_lbl.set_label(self.tr.t("about_security_summary"))
+        self.about_github_btn.set_label(self.tr.t("about_github_btn"))
+        self.about_releases_btn.set_label(self.tr.t("about_releases_btn"))
+        self.about_upd_title_lbl.set_label(self.tr.t("about_update_title"))
+        self.about_upd_desc_lbl.set_label(self.tr.t("about_update_desc"))
+        self.btn_check_updates.set_label(self.tr.t("about_btn_check"))
+        self.btn_install_update.set_label(self.tr.t("about_btn_update"))
+        self.btn_open_deb_dir.set_label(self.tr.t("about_open_folder"))
+        self.about_notes_title_lbl.set_label(self.tr.t("about_notes_title"))
+        self.about_notes_desc_lbl.set_label(self.tr.t("about_notes_desc"))
+
+        if self.latest_release and self.latest_release.body:
+            self.release_notes_label.set_label(self.latest_release.body)
+        else:
+            self.release_notes_label.set_label(
+                LOCAL_RELEASE_NOTES_TR if self.tr.lang == "tr" else LOCAL_RELEASE_NOTES_EN
+            )
+
         self._refresh_summary()
+
+    def _update_header_title(self) -> None:
+        key_map = {pid: lkey for pid, lkey, _ in NAV_PAGES}
+        lkey = key_map.get(self.current_page, "app_title")
+        self.page_title_widget.set_title(self.tr.t(lkey))
+        self.page_title_widget.set_subtitle(self.tr.t("app_subtitle"))
 
     def _refresh_summary(self) -> None:
         if self.busy:
@@ -515,10 +1058,23 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         else:
             self.warning_banner.set_visible(False)
 
+        # Update category overview rows
+        for cat_key, row in self.overview_cat_rows.items():
+            cat_items = [i for i in self.items.values() if i.category == cat_key]
+            row.set_title(self.tr.t(f"cat_{cat_key}_title"))
+            if self.has_scanned:
+                cat_bytes = sum(i.bytes for i in cat_items)
+                cat_files = sum(i.files for i in cat_items)
+                row.set_subtitle(
+                    f"{self.tr.t(f'cat_{cat_key}_desc')}  •  {self.tr.t('files_count', size=format_bytes(cat_bytes), files=cat_files)}"
+                )
+            else:
+                row.set_subtitle(self.tr.t(f"cat_{cat_key}_desc"))
+
         if not self.has_scanned:
             self.hero_label.set_label("0 B")
             self.status_label.set_label(self.tr.t("summary_idle"))
-            self.clean_button.set_sensitive(False)
+            self._set_clean_buttons_sensitive(False)
             return
 
         total_bytes = sum(i.bytes for i in selected_items)
@@ -533,12 +1089,31 @@ class PurgeKitWindow(Adw.ApplicationWindow):
                     files=total_files,
                 )
             )
-            self.clean_button.set_sensitive(True)
+            self._set_clean_buttons_sensitive(True)
         else:
             self.status_label.set_label(self.tr.t("summary_nothing"))
-            self.clean_button.set_sensitive(False)
+            self._set_clean_buttons_sensitive(False)
 
-    # ==================== Header & Quick Actions ====================
+    def _set_clean_buttons_sensitive(self, sensitive: bool) -> None:
+        self.clean_button.set_sensitive(sensitive)
+        for b in self.extra_clean_buttons:
+            b.set_sensitive(sensitive)
+
+    # ==================== Navigation & Theme/Lang ====================
+
+    def _on_nav_row_selected(
+        self, _listbox: Gtk.ListBox, row: Optional[Gtk.ListBoxRow]
+    ) -> None:
+        if row is None:
+            return
+        page_id = getattr(row, "page_id", "overview")
+        self.current_page = page_id
+        self.stack.set_visible_child_name(page_id)
+        self._update_header_title()
+
+    def _on_overview_cat_activated(self, _row: Adw.ActionRow, cat_key: str) -> None:
+        if cat_key in self.nav_rows:
+            self.nav_listbox.select_row(self.nav_rows[cat_key])
 
     def _on_toggle_language(self, _button: Gtk.Button) -> None:
         self.tr.toggle()
@@ -553,21 +1128,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         else:
             style_mgr.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
             self.theme_button.set_icon_name("weather-clear-night-symbolic")
-
-    def _on_about_clicked(self, _button: Gtk.Button) -> None:
-        # Adw.AboutWindow is available since Libadwaita 1.2
-        about = Adw.AboutWindow(
-            transient_for=self,
-            application_name="PurgeKit",
-            application_icon="tr.purgekit.PurgeKit",
-            version=__version__,
-            developer_name="PurgeKit Contributors",
-            website=GITHUB_URL,
-            issue_url=f"{GITHUB_URL}/issues",
-            license_type=Gtk.License.GPL_3_0,
-            comments=self.tr.t("about_comments"),
-        )
-        about.present()
+        self.usage_bar_area.queue_draw()
 
     def _on_delete_mode_changed(self, btn: Gtk.ToggleButton, mode: str) -> None:
         if btn.get_active():
@@ -590,12 +1151,14 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             self.items[item_id].selected = check.get_active()
             self._refresh_summary()
 
-    # ==================== Cleaner Scan & Clean Flow ====================
+    # ==================== Cleaner Scan & Clean ====================
 
     def _set_busy(self, busy: bool, status_key: Optional[str] = None) -> None:
         self.busy = busy
         self.scan_button.set_sensitive(not busy)
-        self.clean_button.set_sensitive(False if busy else self.has_scanned)
+        for b in self.extra_scan_buttons:
+            b.set_sensitive(not busy)
+        self._set_clean_buttons_sensitive(False if busy else self.has_scanned)
         self.btn_select_recommended.set_sensitive(not busy)
         self.btn_select_all.set_sensitive(not busy)
         self.btn_select_none.set_sensitive(not busy)
@@ -716,9 +1279,10 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             try:
                 summary = self.backend.clean_selected(user_ids, admin_ids, delete_mode=mode)
                 fresh_scan = self.backend.scan_all()
-                GLib.idle_add(self._on_clean_complete, summary, fresh_scan, None)
+                usage = self.backend.compute_home_usage()
+                GLib.idle_add(self._on_clean_complete, summary, fresh_scan, usage, None)
             except Exception as exc:
-                GLib.idle_add(self._on_clean_complete, None, None, str(exc))
+                GLib.idle_add(self._on_clean_complete, None, None, None, str(exc))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -726,6 +1290,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self,
         summary: Optional[CleanSummary],
         fresh_scan: Optional[Dict[str, dict]],
+        usage: Optional[HomeUsageSummary],
         error: Optional[str],
     ) -> bool:
         if error:
@@ -741,6 +1306,10 @@ class PurgeKitWindow(Adw.ApplicationWindow):
                     item.files = int(entry.get("files", 0))
                     item.running_processes = list(entry.get("running_processes", []))
                     item.scanned = True
+
+        if usage:
+            self.home_usage = usage
+            self.usage_bar_area.queue_draw()
 
         self._set_busy(False)
 
@@ -783,7 +1352,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         dialog.set_close_response("ok")
         dialog.present()
 
-    # ==================== Large Files Analyzer Tab ====================
+    # ==================== Large Files ====================
 
     def _on_lf_scan_clicked(self, _button: Gtk.Button) -> None:
         if self.lf_busy:
@@ -842,7 +1411,6 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             return
 
         home_str = str(Path.home())
-
         self._clear_group_rows(self.lf_dirs_group, self.lf_dir_rows)
         self._clear_group_rows(self.lf_files_group, self.lf_file_rows)
 
@@ -858,7 +1426,6 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         else:
             self.lf_status_label.set_label(self.tr.t("lf_empty"))
 
-        # Render Top Directories
         self.lf_dirs_group.set_visible(bool(report.top_dirs))
         for d in report.top_dirs[:8]:
             row = Adw.ActionRow()
@@ -875,7 +1442,6 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             self.lf_dirs_group.add(row)
             self.lf_dir_rows.append(row)
 
-        # Render Large Files
         self.lf_files_group.set_visible(bool(report.files))
         for f in report.files:
             row = Adw.ActionRow()
@@ -913,7 +1479,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             self.lf_file_rows.append(row)
 
     def _on_open_folder(self, _btn: Gtk.Button, folder_path: str) -> None:
-        if os.path.isdir(folder_path):
+        if folder_path and os.path.isdir(folder_path):
             subprocess.Popen(
                 ["xdg-open", folder_path],
                 stdout=subprocess.DEVNULL,
@@ -935,12 +1501,230 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             self.lf_files_group.remove(row)
             self.lf_file_rows.remove(row)
         self._show_toast(
-            self.tr.t(
-                "toast_file_trashed",
-                name=item.name,
-                size=format_bytes(freed),
-            )
+            self.tr.t("toast_file_trashed", name=item.name, size=format_bytes(freed))
         )
+
+    # ==================== Disk Health (S.M.A.R.T.) ====================
+
+    def _refresh_disks_async(self) -> None:
+        def worker() -> None:
+            try:
+                disks, smartctl_ok = self.backend.list_physical_disks()
+                GLib.idle_add(self._on_disks_loaded, disks, smartctl_ok, None)
+            except Exception as exc:
+                GLib.idle_add(self._on_disks_loaded, [], False, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_disks_loaded(
+        self, disks: List[PhysicalDisk], smartctl_ok: bool, error: Optional[str]
+    ) -> bool:
+        if error:
+            self._show_toast(self.tr.t("toast_error", err=error))
+            return False
+        self.disks = disks
+        self.smartctl_installed = smartctl_ok
+        self.dh_missing_banner.set_visible(not smartctl_ok)
+        self._render_disks_list()
+        return False
+
+    def _render_disks_list(self) -> None:
+        self._clear_group_rows(self.dh_disks_group, self.disk_rows)
+
+        if not self.disks:
+            row = Adw.ActionRow()
+            row.set_title(self.tr.t("dh_no_disks"))
+            self.dh_disks_group.add(row)
+            self.disk_rows.append(row)
+            return
+
+        for disk in self.disks:
+            row = Adw.ActionRow()
+            media = "HDD" if disk.rotational else ("NVMe" if disk.name.startswith("nvme") else "SSD")
+            row.set_title(f"{disk.model}  ({disk.device_path})")
+
+            health = self.disk_health_cache.get(disk.device_path)
+            subtitle_parts = [f"{format_bytes(disk.size_bytes)} • {media} • {disk.transport}"]
+
+            if health is not None:
+                if health.smart_unsupported:
+                    subtitle_parts.append(self.tr.t("dh_unsupported_msg"))
+                elif health.ok:
+                    metrics: List[str] = []
+                    if health.temperature_c is not None:
+                        metrics.append(self.tr.t("dh_metric_temp", val=health.temperature_c))
+                    if health.power_on_hours is not None:
+                        metrics.append(self.tr.t("dh_metric_hours", val=health.power_on_hours))
+                    if health.nvme_remaining_life_pct is not None:
+                        metrics.append(
+                            self.tr.t("dh_metric_nvme_life", val=health.nvme_remaining_life_pct)
+                        )
+                    if health.nvme_available_spare_pct is not None:
+                        metrics.append(
+                            self.tr.t("dh_metric_nvme_spare", val=health.nvme_available_spare_pct)
+                        )
+                    if health.sata_reallocated_sectors is not None:
+                        metrics.append(
+                            self.tr.t("dh_metric_sata_realloc", val=health.sata_reallocated_sectors)
+                        )
+                    if health.sata_pending_sectors is not None:
+                        metrics.append(
+                            self.tr.t("dh_metric_sata_pending", val=health.sata_pending_sectors)
+                        )
+                    if metrics:
+                        subtitle_parts.append(" • ".join(metrics))
+                elif health.error:
+                    subtitle_parts.append(health.error)
+
+            row.set_subtitle("\n".join(subtitle_parts))
+
+            suffix = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            suffix.set_valign(Gtk.Align.CENTER)
+
+            if health is not None:
+                badge = Gtk.Label(label=self.tr.t(f"dh_status_{health.status}"))
+                badge.add_css_class("badge-pill")
+                if health.status == "healthy":
+                    badge.add_css_class("badge-safe")
+                elif health.status == "caution":
+                    badge.add_css_class("badge-caution")
+                elif health.status == "critical":
+                    badge.add_css_class("badge-critical")
+                else:
+                    badge.add_css_class("badge-kind")
+                suffix.append(badge)
+
+            inspect_btn = Gtk.Button(label=self.tr.t("dh_btn_inspect"))
+            inspect_btn.add_css_class("pill")
+            inspect_btn.set_sensitive(disk.supported_for_smart and self.smartctl_installed)
+            inspect_btn.connect("clicked", self._on_inspect_disk_clicked, disk.device_path)
+            suffix.append(inspect_btn)
+
+            row.add_suffix(suffix)
+            self.dh_disks_group.add(row)
+            self.disk_rows.append(row)
+
+    def _on_inspect_disk_clicked(self, btn: Gtk.Button, device_path: str) -> None:
+        btn.set_sensitive(False)
+        btn.set_label(self.tr.t("dh_inspecting"))
+
+        def worker() -> None:
+            result = self.backend.inspect_disk_health(device_path)
+            GLib.idle_add(self._on_disk_health_ready, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_disk_health_ready(self, result: DiskHealthResult) -> bool:
+        if result.auth_cancelled:
+            self._show_toast(self.tr.t("toast_auth_cancelled"))
+            self._render_disks_list()
+            return False
+
+        if result.smartctl_missing:
+            self.smartctl_installed = False
+            self.dh_missing_banner.set_visible(True)
+
+        self.disk_health_cache[result.device] = result
+        self._render_disks_list()
+        return False
+
+    # ==================== About & Safe SHA-256 Updater ====================
+
+    def _on_check_updates_clicked(self, _button: Gtk.Button) -> None:
+        self.btn_check_updates.set_sensitive(False)
+        self.btn_check_updates.set_label(self.tr.t("about_checking"))
+        self.btn_install_update.set_visible(False)
+        self.btn_open_deb_dir.set_visible(False)
+
+        def worker() -> None:
+            try:
+                res = check_latest_release(__version__, timeout=8)
+                GLib.idle_add(self._on_update_check_done, res, None)
+            except Exception as exc:
+                GLib.idle_add(self._on_update_check_done, None, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_check_done(
+        self, res: Optional[UpdateCheckResult], error: Optional[str]
+    ) -> bool:
+        self.btn_check_updates.set_sensitive(True)
+        self.btn_check_updates.set_label(self.tr.t("about_btn_check"))
+
+        if error:
+            self._show_toast(self.tr.t("toast_error", err=error))
+            return False
+
+        assert res is not None
+        self.latest_release = res
+        if res.body:
+            self.release_notes_label.set_label(res.body)
+
+        self.upd_status_row.set_visible(True)
+        self.upd_status_badge.remove_css_class("badge-safe")
+        self.upd_status_badge.remove_css_class("badge-admin")
+
+        if res.update_available:
+            self.upd_status_badge.set_label(
+                self.tr.t("about_new_available", ver=res.latest_version)
+            )
+            self.upd_status_badge.add_css_class("badge-admin")
+            self.btn_install_update.set_visible(True)
+        else:
+            self.upd_status_badge.set_label(
+                self.tr.t("about_up_to_date", ver=res.current_version)
+            )
+            self.upd_status_badge.add_css_class("badge-safe")
+            self.btn_install_update.set_visible(False)
+        return False
+
+    def _on_install_update_clicked(self, _button: Gtk.Button) -> None:
+        if self.latest_release is None:
+            return
+        release = self.latest_release
+        self.btn_install_update.set_sensitive(False)
+        self.btn_install_update.set_label(self.tr.t("about_updating"))
+        self.btn_check_updates.set_sensitive(False)
+
+        def worker() -> None:
+            try:
+                deb_path = download_and_verify_deb(release)
+                ok, reason = install_verified_deb(deb_path)
+                GLib.idle_add(self._on_update_install_done, release.latest_version, deb_path, ok, reason, None)
+            except Exception as exc:
+                GLib.idle_add(self._on_update_install_done, release.latest_version, None, False, "", str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_install_done(
+        self,
+        latest_ver: str,
+        deb_path: Optional[Path],
+        ok: bool,
+        reason: str,
+        error: Optional[str],
+    ) -> bool:
+        self.btn_install_update.set_sensitive(True)
+        self.btn_install_update.set_label(self.tr.t("about_btn_update"))
+        self.btn_check_updates.set_sensitive(True)
+
+        if error:
+            self._show_toast(self.tr.t("toast_error", err=error))
+            return False
+
+        if ok:
+            self.btn_install_update.set_visible(False)
+            self._show_toast(self.tr.t("about_update_success", ver=latest_ver))
+        else:
+            if deb_path is not None:
+                self.downloaded_deb_dir = str(deb_path.parent)
+                self.btn_open_deb_dir.set_visible(True)
+                self._show_toast(
+                    self.tr.t("about_update_manual", path=str(deb_path), reason=reason)
+                )
+            else:
+                self._show_toast(self.tr.t("toast_error", err=reason))
+        return False
 
     def _show_toast(self, message: str) -> None:
         toast = Adw.Toast(title=message)

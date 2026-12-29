@@ -42,11 +42,13 @@ purgekit
   - **Geliştirici Önbellekleri:** `cargo`, `pip`, `npm`, `yarn` / `pnpm`.
 - **Büyük Dosyalar / Disk Analizörü:**
   - `$HOME` içinde sembolik linkleri takip etmeden 50 MB / 100 MB / 250 MB / 500 MB+ büyük dosyaları ve en çok yer kaplayan klasörleri listeler; **Klasörde Aç** ve **Çöp Kutusuna Taşı** eylemleri sunar.
+- **Disk Sağlığı (S.M.A.R.T.):**
+  - Fiziksel diskleri normal kullanıcıyla `lsblk` üzerinden listeler; `purgekit-helper disk-health <device>` (yalnızca `/dev/sdX` ve `/dev/nvmeXnY` izinli) ile sıcaklık, kalan NVMe ömrü, çalışma saati, yedek blok ve SATA sektör sağlığını gösterir.
 - **Güvenli Silme Modu:**
   - Kullanıcı öğeleri için varsayılan **Çöp Kutusuna Taşı (FreeDesktop `.trashinfo` ile geri alınabilir)** veya **Kalıcı Sil** seçimi.
-- **Modern & Uyumlu Arayüz:**
-  - GTK 4.8.3 / Libadwaita 1.2.2 uyumlu (Ubuntu 24.04+, Debian 12/13, Pardus 23).
-  - Açık/koyu tema, TR/EN dil geçişi, **Önerilenleri Seç / Tümünü Seç** kısayolları, SVG uygulama ikonu ve **Hakkında** penceresi.
+- **Modern Sol Menülü Arayüz & Güvenli Güncelleyici:**
+  - GTK 4.8.3 / Libadwaita 1.2.2 uyumlu `Adw.Leaflet` sol menü (Genel Bakış, Temizlik kategorileri, Büyük Dosyalar, Disk Sağlığı, Hakkında), renkli **Ev Dizini Kullanımı** çubuğu, açık/koyu tema ve TR/EN dil desteği.
+  - **Hakkında** sayfasında sürüm notları, manuel GitHub Releases güncelleme kontrolü ve **SHA-256 doğrulamalı** `.deb` kurulum akışı.
 
 ---
 

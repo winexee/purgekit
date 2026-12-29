@@ -5,6 +5,7 @@
 //! Large Files disk analysis, and running application detection.
 
 pub mod catalog;
+pub mod disk_health;
 pub mod fs_guard;
 pub mod json_codec;
 pub mod large_files;

@@ -1,9 +1,10 @@
 //! PurgeKit Privileged Helper (`purgekit-helper`)
 //!
 //! Security model (fail-closed):
-//! - Invoked ONLY via `pkexec` when the user explicitly selects system-level items.
-//! - NEVER accepts file paths from the caller; only fixed, allowlisted admin item IDs.
-//! - Strictly rejects any user-level item ID, unknown ID, malformed ID, or extra argument.
+//! - Invoked ONLY via `pkexec` when the user explicitly selects system-level items
+//!   or inspects physical disk S.M.A.R.T. health.
+//! - NEVER accepts arbitrary file paths from the caller; only fixed, allowlisted admin
+//!   item IDs or strict block device paths (`^/dev/(sd[a-z]+|nvme[0-9]+n[0-9]+)$`).
 //! - Verifies effective UID == 0 via `/proc/self/status` (zero `unsafe` code); fails closed
 //!   if not running as root or if UID cannot be verified.
 //! - Outputs structured JSON to stdout.
@@ -13,6 +14,7 @@ use std::fs;
 use std::process::ExitCode;
 
 use purgekit_core::catalog::find_item;
+use purgekit_core::disk_health::{read_smart_health_json, validate_block_device_path};
 use purgekit_core::json_codec::escape_json;
 use purgekit_core::{clean_admin_items, clean_results_to_json, is_valid_item_id};
 
@@ -20,11 +22,14 @@ use purgekit_core::{clean_admin_items, clean_results_to_json, is_valid_item_id};
 enum HelperCommand {
     Version,
     CleanAdmin(Vec<String>),
+    DiskHealth(String),
 }
 
 fn parse_and_validate_args(args: &[String]) -> Result<HelperCommand, String> {
     if args.is_empty() {
-        return Err("Missing command. Expected: clean --ids <id1,id2>".to_string());
+        return Err(
+            "Missing command. Expected: clean --ids <id1,id2> | disk-health <device>".to_string(),
+        );
     }
 
     match args[0].as_str() {
@@ -58,6 +63,13 @@ fn parse_and_validate_args(args: &[String]) -> Result<HelperCommand, String> {
                 return Err("No valid admin item IDs provided".to_string());
             }
             Ok(HelperCommand::CleanAdmin(validated))
+        }
+        "disk-health" => {
+            if args.len() != 2 {
+                return Err("Invalid arguments. Expected: disk-health <device>".to_string());
+            }
+            validate_block_device_path(&args[1])?;
+            Ok(HelperCommand::DiskHealth(args[1].clone()))
         }
         other => Err(format!("Rejected unsupported command: {other}")),
     }
@@ -121,6 +133,25 @@ fn main() -> ExitCode {
             println!("{}", clean_results_to_json(&results));
             ExitCode::SUCCESS
         }
+        HelperCommand::DiskHealth(device) => {
+            if !is_effective_root() {
+                print_error_json(
+                    "Fail-closed: purgekit-helper must be executed with root privileges via pkexec",
+                );
+                return ExitCode::from(1);
+            }
+
+            match read_smart_health_json(&device) {
+                Ok(json) => {
+                    println!("{json}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    print_error_json(&e);
+                    ExitCode::from(1)
+                }
+            }
+        }
     }
 }
 
@@ -146,6 +177,29 @@ mod tests {
                 "pacman_cache".to_string(),
             ])
         );
+    }
+
+    #[test]
+    fn accepts_valid_disk_health_command() {
+        let args = vec!["disk-health".to_string(), "/dev/nvme0n1".to_string()];
+        assert_eq!(
+            parse_and_validate_args(&args).unwrap(),
+            HelperCommand::DiskHealth("/dev/nvme0n1".to_string())
+        );
+
+        let sata = vec!["disk-health".to_string(), "/dev/sda".to_string()];
+        assert_eq!(
+            parse_and_validate_args(&sata).unwrap(),
+            HelperCommand::DiskHealth("/dev/sda".to_string())
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_disk_health_paths() {
+        for bad in ["/dev/sda1", "/dev/nvme0n1p1", "/etc/passwd", "/dev/loop0"] {
+            let args = vec!["disk-health".to_string(), bad.to_string()];
+            assert!(parse_and_validate_args(&args).is_err());
+        }
     }
 
     #[test]
@@ -179,8 +233,12 @@ mod tests {
 
     #[test]
     fn parses_proc_self_status_euid() {
-        assert!(is_effective_root_from_status("Name:\tpurgekit\nUid:\t1000\t0\t0\t0\n"));
-        assert!(!is_effective_root_from_status("Name:\tpurgekit\nUid:\t1000\t1000\t1000\t1000\n"));
+        assert!(is_effective_root_from_status(
+            "Name:\tpurgekit\nUid:\t1000\t0\t0\t0\n"
+        ));
+        assert!(!is_effective_root_from_status(
+            "Name:\tpurgekit\nUid:\t1000\t1000\t1000\t1000\n"
+        ));
         assert!(!is_effective_root_from_status("corrupted"));
     }
 }

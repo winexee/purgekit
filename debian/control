@@ -16,6 +16,7 @@ Depends: ${shlibs:Depends},
          gir1.2-gtk-4.0,
          gir1.2-adw-1,
          pkexec | policykit-1
+Recommends: smartmontools
 Description: Fast, safe, and modern Linux system cleaner
  PurgeKit is a lightweight, symlink-safe Linux system cleaner with a clean
  GTK 4 / Libadwaita interface. It always launches as a normal user and invokes

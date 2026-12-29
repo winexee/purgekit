@@ -11,6 +11,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use purgekit_core::disk_health::list_physical_disks_json;
 use purgekit_core::fs_guard::{move_file_to_trash, DeleteMode};
 use purgekit_core::json_codec::escape_json;
 use purgekit_core::large_files::{analyze_large_files, large_files_report_to_json};
@@ -58,6 +59,10 @@ fn main() -> ExitCode {
     match args[0].as_str() {
         "list" => {
             println!("{}", catalog_to_json());
+            ExitCode::SUCCESS
+        }
+        "list-disks" => {
+            println!("{}", list_physical_disks_json());
             ExitCode::SUCCESS
         }
         "scan" => {

@@ -1,7 +1,7 @@
-"""Data models for PurgeKit catalog items, scan results, clean results, and large files."""
+"""Data models for PurgeKit catalog, scan/clean results, large files, disk health, and home usage."""
 
 from dataclasses import dataclass, field
-from typing import List
+from typing import List, Optional
 
 
 @dataclass
@@ -53,6 +53,44 @@ class LargeFilesReport:
     skipped_symlinks: int = 0
     files: List[LargeFileItem] = field(default_factory=list)
     top_dirs: List[TopDirItem] = field(default_factory=list)
+
+
+@dataclass
+class HomeUsageSummary:
+    total_bytes: int = 0
+    free_bytes: int = 0
+    videos_bytes: int = 0
+    downloads_bytes: int = 0
+    other_used_bytes: int = 0
+
+
+@dataclass
+class PhysicalDisk:
+    name: str  # e.g. "nvme0n1"
+    device_path: str  # e.g. "/dev/nvme0n1"
+    model: str
+    size_bytes: int
+    rotational: bool
+    transport: str
+    supported_for_smart: bool
+
+
+@dataclass
+class DiskHealthResult:
+    device: str
+    ok: bool
+    smartctl_missing: bool = False
+    auth_cancelled: bool = False
+    smart_unsupported: bool = False
+    status: str = "unknown"  # "healthy" | "caution" | "critical" | "unsupported" | "unknown"
+    temperature_c: Optional[int] = None
+    power_on_hours: Optional[int] = None
+    nvme_remaining_life_pct: Optional[int] = None
+    nvme_available_spare_pct: Optional[int] = None
+    sata_reallocated_sectors: Optional[int] = None
+    sata_pending_sectors: Optional[int] = None
+    model_name: str = ""
+    error: str = ""
 
 
 def format_bytes(num_bytes: int) -> str:

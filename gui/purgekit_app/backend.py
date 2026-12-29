@@ -2,22 +2,28 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 from .models import (
     CleanSummary,
     CleanerItemState,
+    DiskHealthResult,
+    HomeUsageSummary,
     LargeFileItem,
     LargeFilesReport,
+    PhysicalDisk,
     TopDirItem,
 )
 
+VALID_SMART_DEV_RE = re.compile(r"^/dev/(sd[a-z]+|nvme[0-9]+n[0-9]+)$")
+
 
 class PurgeKitBackend:
-    """Executes user-space scans/cleans via `purgekit-cli` and privileged cleans via `pkexec`."""
+    """Executes user-space scans/cleans via `purgekit-cli` and privileged ops via `pkexec`."""
 
     def __init__(self) -> None:
         self.repo_root = Path(__file__).resolve().parents[2]
@@ -91,6 +97,151 @@ class PurgeKitBackend:
             top_dirs=top_dirs,
         )
 
+    def compute_home_usage(self) -> HomeUsageSummary:
+        """Computes filesystem usage for $HOME plus Videos & Downloads breakdown (no symlinks)."""
+        home = Path.home()
+        try:
+            st = os.statvfs(home)
+            total = st.f_blocks * st.f_frsize
+            free = st.f_bavail * st.f_frsize
+        except OSError:
+            return HomeUsageSummary()
+
+        videos = self._dir_size_no_symlinks(home / "Videos") + self._dir_size_no_symlinks(
+            home / "Videolar"
+        )
+        downloads = self._dir_size_no_symlinks(home / "Downloads") + self._dir_size_no_symlinks(
+            home / "İndirilenler"
+        )
+        used = max(0, total - free)
+        other_used = max(0, used - videos - downloads)
+        return HomeUsageSummary(
+            total_bytes=total,
+            free_bytes=free,
+            videos_bytes=videos,
+            downloads_bytes=downloads,
+            other_used_bytes=other_used,
+        )
+
+    def _dir_size_no_symlinks(self, root: Path) -> int:
+        if not root.exists() or root.is_symlink() or not root.is_dir():
+            return 0
+        total = 0
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_file(follow_symlinks=False):
+                                total += entry.stat(follow_symlinks=False).st_size
+                            elif entry.is_dir(follow_symlinks=False):
+                                stack.append(Path(entry.path))
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+        return total
+
+    def list_physical_disks(self) -> Tuple[List[PhysicalDisk], bool]:
+        """Lists physical disks as normal user via `purgekit-cli list-disks`."""
+        data = self._run_json([self.cli_bin, "list-disks"])
+        smartctl_installed = bool(data.get("smartctl_installed", False))
+        disks: List[PhysicalDisk] = []
+        for dev in data.get("lsblk", {}).get("blockdevices", []):
+            if dev.get("type") != "disk":
+                continue
+            name = str(dev.get("name", "")).strip()
+            if not name:
+                continue
+            dev_path = f"/dev/{name}"
+            size_raw = dev.get("size", 0)
+            try:
+                size_bytes = int(size_raw)
+            except (TypeError, ValueError):
+                size_bytes = 0
+            rota = bool(dev.get("rota", False))
+            tran = str(dev.get("tran") or "").strip().upper()
+            model = str(dev.get("model") or name).strip()
+            disks.append(
+                PhysicalDisk(
+                    name=name,
+                    device_path=dev_path,
+                    model=model,
+                    size_bytes=size_bytes,
+                    rotational=rota,
+                    transport=tran or ("NVME" if name.startswith("nvme") else "DISK"),
+                    supported_for_smart=bool(VALID_SMART_DEV_RE.match(dev_path)),
+                )
+            )
+        return disks, smartctl_installed
+
+    def inspect_disk_health(self, device_path: str) -> DiskHealthResult:
+        """Runs read-only S.M.A.R.T. inspection via `pkexec purgekit-helper disk-health <dev>`."""
+        if not VALID_SMART_DEV_RE.match(device_path):
+            return DiskHealthResult(
+                device=device_path,
+                ok=False,
+                smart_unsupported=True,
+                status="unsupported",
+                error=f"Unsupported device path: {device_path}",
+            )
+
+        pkexec = shutil.which("pkexec")
+        if not pkexec:
+            return DiskHealthResult(
+                device=device_path,
+                ok=False,
+                error="pkexec not found on system",
+            )
+
+        proc = subprocess.run(
+            [pkexec, self.helper_bin, "disk-health", device_path],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode in (126, 127):
+            return DiskHealthResult(
+                device=device_path,
+                ok=False,
+                auth_cancelled=True,
+                error="Authentication cancelled",
+            )
+
+        stdout = proc.stdout.strip()
+        if not stdout:
+            return DiskHealthResult(
+                device=device_path,
+                ok=False,
+                error=proc.stderr.strip() or f"Helper exited with {proc.returncode}",
+            )
+
+        try:
+            payload = json.loads(stdout)
+        except json.JSONDecodeError as exc:
+            return DiskHealthResult(device=device_path, ok=False, error=str(exc))
+
+        if payload.get("smartctl_missing"):
+            return DiskHealthResult(
+                device=device_path,
+                ok=False,
+                smartctl_missing=True,
+                error=str(payload.get("error", "smartctl not installed")),
+            )
+
+        if not payload.get("ok"):
+            return DiskHealthResult(
+                device=device_path,
+                ok=False,
+                error=str(payload.get("error", "SMART query failed")),
+            )
+
+        return parse_smartctl_json(device_path, payload.get("smartctl", {}))
+
     def trash_file(self, path: str) -> int:
         data = self._run_json([self.cli_bin, "trash-file", "--path", path])
         if not data.get("ok", False):
@@ -105,14 +256,12 @@ class PurgeKitBackend:
     ) -> CleanSummary:
         summary = CleanSummary(delete_mode=delete_mode)
 
-        # 1. Clean normal user items directly as normal user
         if user_ids:
             data = self._run_json(
                 [self.cli_bin, "clean", "--ids", ",".join(user_ids), "--mode", delete_mode]
             )
             self._merge_clean_response(summary, data)
 
-        # 2. Clean system/admin items in a SINGLE pkexec invocation
         if admin_ids:
             pkexec = shutil.which("pkexec")
             if not pkexec:
@@ -170,3 +319,83 @@ class PurgeKitBackend:
                 proc.stderr.strip() or proc.stdout.strip() or f"Command failed: {' '.join(cmd)}"
             )
         return json.loads(proc.stdout)
+
+
+def parse_smartctl_json(device: str, smart: dict) -> DiskHealthResult:
+    """Parses `smartctl -j -i -H -A` JSON into a structured DiskHealthResult."""
+    res = DiskHealthResult(device=device, ok=True)
+    res.model_name = str(smart.get("model_name") or "")
+
+    # Check if SMART is unsupported (e.g. VM / virtual disk / USB bridge)
+    smart_support = smart.get("smart_support", {})
+    if smart_support and smart_support.get("available") is False:
+        res.smart_unsupported = True
+        res.status = "unsupported"
+        return res
+
+    # Messages indicating unsupported/failed open
+    messages = smart.get("smartctl", {}).get("messages", [])
+    msg_text = " ".join(str(m.get("string", "")) for m in messages)
+    if "Unable to detect device type" in msg_text or "SMART support is: Unavailable" in msg_text:
+        res.smart_unsupported = True
+        res.status = "unsupported"
+        res.error = msg_text
+        return res
+
+    # Temperature
+    temp = smart.get("temperature", {})
+    if isinstance(temp, dict) and temp.get("current") is not None:
+        res.temperature_c = int(temp["current"])
+
+    # Power-on hours
+    poh = smart.get("power_on_time", {})
+    if isinstance(poh, dict) and poh.get("hours") is not None:
+        res.power_on_hours = int(poh["hours"])
+
+    # NVMe health log
+    nvme = smart.get("nvme_smart_health_information_log", {})
+    if isinstance(nvme, dict) and nvme:
+        if nvme.get("percentage_used") is not None:
+            used = int(nvme["percentage_used"])
+            res.nvme_remaining_life_pct = max(0, 100 - used)
+        if nvme.get("available_spare") is not None:
+            res.nvme_available_spare_pct = int(nvme["available_spare"])
+        if res.temperature_c is None and nvme.get("temperature") is not None:
+            res.temperature_c = int(nvme["temperature"])
+        if res.power_on_hours is None and nvme.get("power_on_hours") is not None:
+            res.power_on_hours = int(nvme["power_on_hours"])
+
+    # ATA / SATA SMART attributes (Reallocated Sector Ct = 5, Current Pending Sector = 197)
+    ata_table = smart.get("ata_smart_attributes", {}).get("table", [])
+    for attr in ata_table:
+        attr_id = attr.get("id")
+        raw_val = attr.get("raw", {}).get("value")
+        if raw_val is None:
+            continue
+        if attr_id == 5:
+            res.sata_reallocated_sectors = int(raw_val)
+        elif attr_id == 197:
+            res.sata_pending_sectors = int(raw_val)
+
+    # Overall status classification: healthy / caution / critical
+    smart_status = smart.get("smart_status", {})
+    passed: Optional[bool] = (
+        smart_status.get("passed") if isinstance(smart_status, dict) else None
+    )
+
+    if passed is False:
+        res.status = "critical"
+    elif (
+        (res.sata_reallocated_sectors and res.sata_reallocated_sectors > 0)
+        or (res.sata_pending_sectors and res.sata_pending_sectors > 0)
+        or (res.nvme_remaining_life_pct is not None and res.nvme_remaining_life_pct <= 15)
+        or (res.temperature_c is not None and res.temperature_c >= 65)
+    ):
+        res.status = "caution"
+    elif passed is True:
+        res.status = "healthy"
+    else:
+        res.smart_unsupported = True
+        res.status = "unsupported"
+
+    return res

@@ -55,6 +55,7 @@ Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: PurgeKit Contributors <maintainers@purgekit.tr>
 Depends: python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, pkexec | policykit-1
+Recommends: smartmontools
 Homepage: https://github.com/winexee/purgekit
 Description: Fast, safe, and modern Linux system cleaner
  PurgeKit is a lightweight, symlink-safe Linux system cleaner with a clean
