@@ -180,6 +180,9 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         self.is_dark = False
         self.busy = False
         self.lf_busy = False
+        self.disk_inspect_busy = False
+        self.update_check_busy = False
+        self.update_install_busy = False
         self.has_scanned = False
         self.delete_mode = "trash"
         self.current_page = "overview"
@@ -890,8 +893,11 @@ class PurgeKitWindow(Adw.ApplicationWindow):
 
     def _load_initial_async_data(self) -> None:
         def worker() -> None:
-            usage = self.backend.compute_home_usage()
-            GLib.idle_add(self._on_home_usage_loaded, usage)
+            try:
+                usage = self.backend.compute_home_usage()
+                GLib.idle_add(self._on_home_usage_loaded, usage)
+            except Exception:
+                pass
 
         threading.Thread(target=worker, daemon=True).start()
         self._refresh_disks_async()
@@ -1611,16 +1617,23 @@ class PurgeKitWindow(Adw.ApplicationWindow):
             self.disk_rows.append(row)
 
     def _on_inspect_disk_clicked(self, btn: Gtk.Button, device_path: str) -> None:
+        if self.disk_inspect_busy:
+            return
+        self.disk_inspect_busy = True
         btn.set_sensitive(False)
         btn.set_label(self.tr.t("dh_inspecting"))
 
         def worker() -> None:
-            result = self.backend.inspect_disk_health(device_path)
+            try:
+                result = self.backend.inspect_disk_health(device_path)
+            except Exception as exc:
+                result = DiskHealthResult(device=device_path, ok=False, error=str(exc))
             GLib.idle_add(self._on_disk_health_ready, result)
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_disk_health_ready(self, result: DiskHealthResult) -> bool:
+        self.disk_inspect_busy = False
         if result.auth_cancelled:
             self._show_toast(self.tr.t("toast_auth_cancelled"))
             self._render_disks_list()
@@ -1637,6 +1650,9 @@ class PurgeKitWindow(Adw.ApplicationWindow):
     # ==================== About & Safe SHA-256 Updater ====================
 
     def _on_check_updates_clicked(self, _button: Gtk.Button) -> None:
+        if self.update_check_busy or self.update_install_busy:
+            return
+        self.update_check_busy = True
         self.btn_check_updates.set_sensitive(False)
         self.btn_check_updates.set_label(self.tr.t("about_checking"))
         self.btn_install_update.set_visible(False)
@@ -1654,6 +1670,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
     def _on_update_check_done(
         self, res: Optional[UpdateCheckResult], error: Optional[str]
     ) -> bool:
+        self.update_check_busy = False
         self.btn_check_updates.set_sensitive(True)
         self.btn_check_updates.set_label(self.tr.t("about_btn_check"))
 
@@ -1685,8 +1702,9 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         return False
 
     def _on_install_update_clicked(self, _button: Gtk.Button) -> None:
-        if self.latest_release is None:
+        if self.latest_release is None or self.update_install_busy or self.update_check_busy:
             return
+        self.update_install_busy = True
         release = self.latest_release
         self.btn_install_update.set_sensitive(False)
         self.btn_install_update.set_label(self.tr.t("about_updating"))
@@ -1694,11 +1712,30 @@ class PurgeKitWindow(Adw.ApplicationWindow):
 
         def worker() -> None:
             try:
-                deb_path = download_and_verify_deb(release)
-                ok, reason = install_verified_deb(deb_path)
-                GLib.idle_add(self._on_update_install_done, release.latest_version, deb_path, ok, reason, None)
+                deb_path, distro_tag, sha256_hex = download_and_verify_deb(release)
+                ok, reason = install_verified_deb(
+                    deb_path,
+                    version=release.latest_version,
+                    distro_tag=distro_tag,
+                    sha256_hex=sha256_hex,
+                )
+                GLib.idle_add(
+                    self._on_update_install_done,
+                    release.latest_version,
+                    deb_path,
+                    ok,
+                    reason,
+                    None,
+                )
             except Exception as exc:
-                GLib.idle_add(self._on_update_install_done, release.latest_version, None, False, "", str(exc))
+                GLib.idle_add(
+                    self._on_update_install_done,
+                    release.latest_version,
+                    None,
+                    False,
+                    "",
+                    str(exc),
+                )
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1710,6 +1747,7 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         reason: str,
         error: Optional[str],
     ) -> bool:
+        self.update_install_busy = False
         self.btn_install_update.set_sensitive(True)
         self.btn_install_update.set_label(self.tr.t("about_btn_update"))
         self.btn_check_updates.set_sensitive(True)

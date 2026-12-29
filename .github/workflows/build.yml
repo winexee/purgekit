@@ -7,13 +7,14 @@ on:
   pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   build:
-    name: Build .deb (${{ matrix.label }})
+    name: Build & Test .deb (${{ matrix.label }})
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +37,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Install build dependencies and Rust toolchain
         run: |
@@ -54,8 +55,10 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --workspace
 
-      - name: Check Python GUI syntax (py_compile)
-        run: python3 -m py_compile gui/purgekit_gui.py gui/purgekit_app/*.py
+      - name: Check Python GUI syntax and run Python security tests
+        run: |
+          python3 -m py_compile gui/purgekit_gui.py gui/purgekit_app/*.py tests/test_purgekit_python.py
+          python3 -m unittest discover -s tests -v
 
       - name: Build Rust release binaries
         run: cargo build --release --workspace
@@ -75,7 +78,7 @@ jobs:
           dpkg-deb --contents dist/*.deb
 
       - name: Upload distro .deb artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: purgekit-deb-${{ matrix.distro }}
           path: dist/*.deb
@@ -85,10 +88,11 @@ jobs:
     name: Bundle all .deb packages & SHA256SUMS.txt
     needs: build
     runs-on: ubuntu-latest
+    permissions: {}
 
     steps:
       - name: Download all distro .deb artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
         with:
           pattern: purgekit-deb-*
           merge-multiple: true
@@ -102,7 +106,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload unified release bundle artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: purgekit-debs-all
           path: |
@@ -120,13 +124,13 @@ jobs:
 
     steps:
       - name: Download unified release bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
         with:
           name: purgekit-debs-all
           path: dist
 
       - name: Create GitHub Release with multi-distro .deb assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@da05d552570077ec2a53ff3ce1bcf35bb4e2c8ae # v2.2.2
         with:
           generate_release_notes: true
           body: |

@@ -1,16 +1,33 @@
-//! Symlink-safe, path-traversal-resistant filesystem scanning, deletion, and FreeDesktop Trash.
+//! Symlink-safe, TOCTOU-hardened, path-traversal-resistant filesystem scanning,
+//! deletion, and FreeDesktop Trash implementation.
 //!
 //! Security invariants:
-//! 1. Never follow symlinks when scanning or deleting (`symlink_metadata` everywhere).
-//! 2. Reject any path containing `..` (`Component::ParentDir`).
-//! 3. Canonicalize target roots and reject critical OS roots (`/`, `/etc`, `/usr`, etc.).
-//! 4. Enforce containment inside an allowed base directory (e.g. `$HOME` for user items).
-//! 5. Never remove sockets, FIFOs, or device nodes.
+//! 1. Never follow symlinks (`symlink_metadata` + `O_NOFOLLOW` descriptor verification).
+//! 2. Compare `(st_dev, st_ino)` between `lstat` and `fstat(fd)` to mitigate TOCTOU races.
+//! 3. Enforce single-filesystem boundary (`st_dev == root_dev`) to never cross mount/bind-mount points.
+//! 4. Skip hardlinked files (`st_nlink > 1`) when `skip_hardlinks` is enabled (always on for `/tmp` & `/var/tmp`).
+//! 5. Reject any path containing `..` (`Component::ParentDir`).
+//! 6. Reject critical OS roots (`/`, `/etc`, `/usr`, `/var`, etc.) unconditionally.
+//! 7. Enforce containment inside an allowed base directory (e.g. `$HOME` for user items).
+//! 8. Never remove sockets, FIFOs, or device nodes; always surface permission/I/O errors.
 
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Linux `O_NOFOLLOW` flag (0x20000 on x86_64/arm64 Linux; standard POSIX/Linux value).
+#[cfg(any(target_arch = "x86_64", target_arch = "x86", target_arch = "riscv64"))]
+const O_NOFOLLOW: i32 = 0x20000;
+#[cfg(target_arch = "aarch64")]
+const O_NOFOLLOW: i32 = 0x10000;
+#[cfg(not(any(
+    target_arch = "x86_64",
+    target_arch = "x86",
+    target_arch = "riscv64",
+    target_arch = "aarch64"
+)))]
+const O_NOFOLLOW: i32 = 0x20000;
 
 /// Critical directories that must never be passed as a deletion root.
 const FORBIDDEN_ROOTS: &[&str] = &[
@@ -23,6 +40,8 @@ const FORBIDDEN_ROOTS: &[&str] = &[
     "/lib",
     "/lib32",
     "/lib64",
+    "/media",
+    "/mnt",
     "/opt",
     "/proc",
     "/root",
@@ -35,6 +54,7 @@ const FORBIDDEN_ROOTS: &[&str] = &[
     "/var/lib",
     "/var/log",
     "/var/cache",
+    "/var/spool",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +71,8 @@ pub struct FsStats {
     pub files: u64,
     pub dirs: u64,
     pub skipped_symlinks: u64,
+    pub skipped_hardlinks: u64,
+    pub skipped_mounts: u64,
     pub skipped_protected: u64,
     pub errors: Vec<String>,
 }
@@ -73,6 +95,10 @@ pub struct GuardOptions {
     pub delete_mode: DeleteMode,
     /// Home directory containing `.local/share/Trash` when `delete_mode == DeleteMode::Trash`.
     pub trash_home: Option<PathBuf>,
+    /// If true, skip files with link count > 1 (protects against hardlink attacks in shared dirs).
+    pub skip_hardlinks: bool,
+    /// If true, never cross into a different filesystem/mount (`st_dev != root_dev`).
+    pub stay_on_same_filesystem: bool,
 }
 
 impl Default for GuardOptions {
@@ -86,6 +112,8 @@ impl Default for GuardOptions {
             must_be_inside: None,
             delete_mode: DeleteMode::Permanent,
             trash_home: None,
+            skip_hardlinks: true,
+            stay_on_same_filesystem: true,
         }
     }
 }
@@ -96,6 +124,7 @@ pub enum GuardError {
     SymlinkTarget(String),
     ForbiddenRoot(String),
     OutsideAllowedBase { target: String, base: String },
+    ToctouMismatch(String),
     Io(String),
 }
 
@@ -107,6 +136,9 @@ impl std::fmt::Display for GuardError {
             GuardError::ForbiddenRoot(p) => write!(f, "Forbidden root path rejected: {p}"),
             GuardError::OutsideAllowedBase { target, base } => {
                 write!(f, "Target '{target}' is outside allowed base '{base}'")
+            }
+            GuardError::ToctouMismatch(p) => {
+                write!(f, "TOCTOU file identity mismatch rejected: {p}")
             }
             GuardError::Io(e) => write!(f, "I/O error: {e}"),
         }
@@ -121,6 +153,33 @@ pub fn validate_no_traversal(path: &Path) -> Result<(), GuardError> {
         if matches!(comp, Component::ParentDir) {
             return Err(GuardError::PathTraversal(path.display().to_string()));
         }
+    }
+    Ok(())
+}
+
+/// Checks whether a child device ID stays within the root filesystem boundary.
+pub fn is_same_filesystem(root_dev: u64, child_dev: u64) -> bool {
+    root_dev == child_dev
+}
+
+/// Opens a regular file with `O_NOFOLLOW` and verifies via `fstat(fd)` that `(st_dev, st_ino)`
+/// matches the expected `lstat` metadata (mitigates TOCTOU symlink-swap races).
+fn verify_file_identity_nofollow(path: &Path, expected_meta: &fs::Metadata) -> Result<(), GuardError> {
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| GuardError::Io(format!("O_NOFOLLOW open failed for {}: {e}", path.display())))?;
+
+    let fd_meta = opened
+        .metadata()
+        .map_err(|e| GuardError::Io(format!("fstat failed for {}: {e}", path.display())))?;
+
+    if !fd_meta.is_file()
+        || fd_meta.dev() != expected_meta.dev()
+        || fd_meta.ino() != expected_meta.ino()
+    {
+        return Err(GuardError::ToctouMismatch(path.display().to_string()));
     }
     Ok(())
 }
@@ -216,6 +275,7 @@ pub fn move_file_to_trash(file_path: &Path, home_dir: &Path) -> Result<u64, Guar
             canonical.display()
         )));
     }
+    verify_file_identity_nofollow(&canonical, &meta)?;
 
     let trash_root = home_dir.join(".local/share/Trash");
     if let Ok(canon_trash) = fs::canonicalize(&trash_root) {
@@ -268,7 +328,6 @@ pub fn move_file_to_trash(file_path: &Path, home_dir: &Path) -> Result<u64, Guar
 
     let size = meta.len();
     if let Err(_rename_err) = fs::rename(&canonical, &dst_file) {
-        // Cross-device fallback: copy then remove
         if let Err(copy_err) = fs::copy(&canonical, &dst_file) {
             let _ = fs::remove_file(&dst_info);
             return Err(GuardError::Io(format!("trash copy failed: {copy_err}")));
@@ -320,7 +379,14 @@ fn is_old_enough(meta: &fs::Metadata, min_age: Option<Duration>) -> bool {
     }
 }
 
-fn remove_or_trash_file(path: &Path, options: &GuardOptions) -> Result<(), String> {
+fn remove_or_trash_file(
+    path: &Path,
+    expected_meta: &fs::Metadata,
+    options: &GuardOptions,
+) -> Result<(), String> {
+    // Re-verify with O_NOFOLLOW + fstat(dev, ino) right before unlinking/moving
+    verify_file_identity_nofollow(path, expected_meta).map_err(|e| e.to_string())?;
+
     match options.delete_mode {
         DeleteMode::Trash => {
             if let Some(ref home) = options.trash_home {
@@ -342,7 +408,6 @@ fn remove_or_trash_file(path: &Path, options: &GuardOptions) -> Result<(), Strin
 pub fn process_directory(target: &Path, options: &GuardOptions) -> Result<FsStats, GuardError> {
     validate_no_traversal(target)?;
     if !target.exists() {
-        // Check if it is a dangling symlink before returning empty
         if let Ok(meta) = fs::symlink_metadata(target) {
             if meta.file_type().is_symlink() {
                 return Err(GuardError::SymlinkTarget(target.display().to_string()));
@@ -356,8 +421,13 @@ pub fn process_directory(target: &Path, options: &GuardOptions) -> Result<FsStat
 
     let root_meta = fs::symlink_metadata(&canonical_root)
         .map_err(|e| GuardError::Io(format!("{}: {}", canonical_root.display(), e)))?;
+    let root_dev = root_meta.dev();
 
     if root_meta.is_file() {
+        if options.skip_hardlinks && root_meta.nlink() > 1 {
+            stats.skipped_hardlinks += 1;
+            return Ok(stats);
+        }
         if matches_extension(&canonical_root, &options.allowed_extensions)
             && is_old_enough(&root_meta, options.min_age)
         {
@@ -365,7 +435,7 @@ pub fn process_directory(target: &Path, options: &GuardOptions) -> Result<FsStat
                 stats.bytes += root_meta.len();
                 stats.files += 1;
             } else {
-                match remove_or_trash_file(&canonical_root, options) {
+                match remove_or_trash_file(&canonical_root, &root_meta, options) {
                     Ok(()) => {
                         stats.bytes += root_meta.len();
                         stats.files += 1;
@@ -382,7 +452,7 @@ pub fn process_directory(target: &Path, options: &GuardOptions) -> Result<FsStat
         return Ok(stats);
     }
 
-    walk_dir(&canonical_root, &canonical_root, options, &mut stats);
+    walk_dir(&canonical_root, &canonical_root, root_dev, options, &mut stats);
 
     if !options.dry_run && !options.preserve_root {
         let _ = fs::remove_dir(&canonical_root);
@@ -391,15 +461,18 @@ pub fn process_directory(target: &Path, options: &GuardOptions) -> Result<FsStat
     Ok(stats)
 }
 
-fn walk_dir(dir: &Path, canonical_root: &Path, options: &GuardOptions, stats: &mut FsStats) {
+fn walk_dir(
+    dir: &Path,
+    canonical_root: &Path,
+    root_dev: u64,
+    options: &GuardOptions,
+    stats: &mut FsStats,
+) {
     let entries = match fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(e) => {
-            if e.kind() != io::ErrorKind::PermissionDenied {
-                stats.errors.push(format!("{}: {}", dir.display(), e));
-            } else {
-                stats.skipped_protected += 1;
-            }
+            stats.skipped_protected += 1;
+            stats.errors.push(format!("{}: {}", dir.display(), e));
             return;
         }
     };
@@ -431,14 +504,21 @@ fn walk_dir(dir: &Path, canonical_root: &Path, options: &GuardOptions, stats: &m
 
         let ft = meta.file_type();
 
-        // CRITICAL: Never follow symlinks!
+        // 1. CRITICAL: Never follow symlinks!
         if ft.is_symlink() {
             stats.skipped_symlinks += 1;
             continue;
         }
 
+        // 2. CRITICAL: Never cross mount point / bind mount boundaries!
+        if options.stay_on_same_filesystem && !is_same_filesystem(root_dev, meta.dev()) {
+            stats.skipped_mounts += 1;
+            stats.skipped_protected += 1;
+            continue;
+        }
+
         if ft.is_dir() {
-            // Double-check containment before descending
+            // Verify directory containment before descending
             if let Ok(canon_child) = fs::canonicalize(&path) {
                 if !canon_child.starts_with(canonical_root) {
                     stats.skipped_symlinks += 1;
@@ -446,10 +526,13 @@ fn walk_dir(dir: &Path, canonical_root: &Path, options: &GuardOptions, stats: &m
                 }
             } else {
                 stats.skipped_protected += 1;
+                stats
+                    .errors
+                    .push(format!("{}: failed to canonicalize directory", path.display()));
                 continue;
             }
 
-            walk_dir(&path, canonical_root, options, stats);
+            walk_dir(&path, canonical_root, root_dev, options, stats);
             stats.dirs += 1;
 
             if !options.dry_run && options.allowed_extensions.is_none() && options.min_age.is_none()
@@ -457,6 +540,12 @@ fn walk_dir(dir: &Path, canonical_root: &Path, options: &GuardOptions, stats: &m
                 let _ = fs::remove_dir(&path);
             }
         } else if ft.is_file() {
+            // 3. Hardlink protection (essential in /tmp, /var/tmp and shared caches)
+            if options.skip_hardlinks && meta.nlink() > 1 {
+                stats.skipped_hardlinks += 1;
+                stats.skipped_protected += 1;
+                continue;
+            }
             if !matches_extension(&path, &options.allowed_extensions) {
                 stats.skipped_protected += 1;
                 continue;
@@ -471,7 +560,7 @@ fn walk_dir(dir: &Path, canonical_root: &Path, options: &GuardOptions, stats: &m
                 stats.bytes += len;
                 stats.files += 1;
             } else {
-                match remove_or_trash_file(&path, options) {
+                match remove_or_trash_file(&path, &meta, options) {
                     Ok(()) => {
                         stats.bytes += len;
                         stats.files += 1;
@@ -523,7 +612,6 @@ pub fn expand_safe_glob(pattern: &Path) -> Vec<PathBuf> {
             }
             Component::CurDir => {}
             Component::ParentDir | Component::Prefix(_) => {
-                // Reject traversal in glob patterns
                 return Vec::new();
             }
         }
@@ -535,7 +623,7 @@ pub fn expand_safe_glob(pattern: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     fn make_temp_dir(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -558,14 +646,15 @@ mod tests {
 
     #[test]
     fn rejects_forbidden_roots() {
-        assert!(matches!(
-            validate_target_root(Path::new("/"), None),
-            Err(GuardError::ForbiddenRoot(_))
-        ));
-        assert!(matches!(
-            validate_target_root(Path::new("/etc"), None),
-            Err(GuardError::ForbiddenRoot(_))
-        ));
+        for forbidden in ["/", "/etc", "/usr", "/var", "/var/log", "/home"] {
+            assert!(
+                matches!(
+                    validate_target_root(Path::new(forbidden), None),
+                    Err(GuardError::ForbiddenRoot(_))
+                ),
+                "Expected ForbiddenRoot for {forbidden}"
+            );
+        }
     }
 
     #[test]
@@ -601,6 +690,80 @@ mod tests {
         assert!(target_dir.exists(), "Root cache dir should be preserved");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn skips_hardlinked_files() {
+        let base = make_temp_dir("hardlink_guard");
+        let victim = base.join("important.dat");
+        let cache = base.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(&victim, b"CRITICAL").unwrap();
+
+        let hardlink_in_cache = cache.join("linked.dat");
+        fs::hard_link(&victim, &hardlink_in_cache).unwrap();
+
+        let normal_file = cache.join("normal.dat");
+        fs::write(&normal_file, b"ok").unwrap();
+
+        let opts = GuardOptions {
+            dry_run: false,
+            preserve_root: true,
+            must_be_inside: Some(base.clone()),
+            skip_hardlinks: true,
+            ..Default::default()
+        };
+
+        let stats = process_directory(&cache, &opts).unwrap();
+        assert_eq!(stats.files, 1);
+        assert_eq!(stats.skipped_hardlinks, 1);
+        assert!(hardlink_in_cache.exists(), "Hardlinked file must be skipped");
+        assert!(victim.exists());
+        assert!(!normal_file.exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detects_mount_boundary_mismatch() {
+        assert!(is_same_filesystem(42, 42));
+        assert!(!is_same_filesystem(42, 99));
+    }
+
+    #[test]
+    fn detects_toctou_identity_mismatch() {
+        let base = make_temp_dir("toctou");
+        let f1 = base.join("a.txt");
+        let f2 = base.join("b.txt");
+        fs::write(&f1, b"first").unwrap();
+        fs::write(&f2, b"second").unwrap();
+        let meta_f1 = fs::symlink_metadata(&f1).unwrap();
+        // Passing f2 path with f1's metadata simulates an inode swap
+        let err = verify_file_identity_nofollow(&f2, &meta_f1).unwrap_err();
+        assert!(matches!(err, GuardError::ToctouMismatch(_)));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn surfaces_permission_denied_errors_in_stats() {
+        let base = make_temp_dir("perm_err");
+        let cache = base.join("cache");
+        let locked = cache.join("locked_subdir");
+        fs::create_dir_all(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let opts = GuardOptions {
+            dry_run: true,
+            must_be_inside: Some(base.clone()),
+            ..Default::default()
+        };
+        let stats = process_directory(&cache, &opts).unwrap();
+        // Restore permissions before assertions/cleanup
+        let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o755));
+        let _ = fs::remove_dir_all(&base);
+
+        // When running as non-root, reading 0o000 subdir must record an error (not silently swallowed)
+        assert!(!stats.errors.is_empty(), "Permission error must be surfaced in stats.errors");
     }
 
     #[test]
@@ -672,7 +835,6 @@ mod tests {
         let info_text = fs::read_to_string(&info).unwrap();
         assert!(info_text.contains("DeletionDate=20"));
 
-        // Re-trashing a file already inside Trash must be rejected
         assert!(move_file_to_trash(&trashed, &fake_home).is_err());
 
         let _ = fs::remove_dir_all(&fake_home);

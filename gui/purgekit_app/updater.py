@@ -1,7 +1,20 @@
-"""Safe manual GitHub Release checker and SHA-256 verified .deb updater for PurgeKit."""
+"""Safe manual GitHub Release checker and hardened SHA-256 verified .deb updater.
 
+Security notes:
+- Strict distro matching: only installs a .deb matching /etc/os-release exactly
+  (ubuntu, pardus, debian12, debian13). Never falls back to an unrelated .deb.
+- Enforces HTTPS-only trusted GitHub download domains across all HTTP redirects.
+- Enforces strict download size upper bounds (50 MB for .deb, 256 KB for SHA256SUMS.txt).
+- Mandatory fail-closed SHA-256 verification against SHA256SUMS.txt.
+  Honest trust boundary: SHA-256 verifies download integrity against the release
+  checksum file over HTTPS, not independent cryptographic publisher identity.
+  A clean hook (`verify_detached_signature`) is provided for future minisign/GPG support.
+"""
+
+import datetime
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -10,7 +23,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import BinaryIO, Dict, List, Optional, Tuple
 
 GITHUB_REPO_URL = "https://github.com/winexee/purgekit"
 GITHUB_RELEASES_URL = f"{GITHUB_REPO_URL}/releases"
@@ -22,17 +35,21 @@ ALLOWED_DOWNLOAD_PREFIXES = (
     "https://release-assets.githubusercontent.com/",
 )
 
+SUPPORTED_DISTRO_TAGS = ("ubuntu", "pardus", "debian12", "debian13")
+MAX_DEB_BYTES = 50 * 1024 * 1024  # 50 MiB upper bound
+MAX_SUMS_BYTES = 256 * 1024  # 256 KiB upper bound
+
 LOCAL_RELEASE_NOTES_TR = """PurgeKit v1.0.2
 • Sabit yan yana sol menü düzeni (Genel Bakış, Temizlik kategorileri, Büyük Dosyalar, Disk Sağlığı, Hakkında) — içerik alanı her zaman görünür.
 • Ev Dizini Kullanımı çubuğu saf GTK 4 CSS ile yenilendi (ek Cairo bağımlılığı gerektirmez).
-• Disk Sağlığı sekmesi: lsblk ile disk listesi ve pkexec/purgekit-helper üzerinden salt-okunur S.M.A.R.T. sağlık denetimi.
-• Hakkında sayfası: Sürüm notları, manuel güncelleme kontrolü ve SHA-256 doğrulamalı .deb güncelleyici."""
+• Güvenlik sertleştirmesi: O_NOFOLLOW / TOCTOU, hardlink ve mount sınırı korumaları; sıkı dağıtım eşleşmeli güncelleyici.
+• Disk Sağlığı sekmesi: lsblk ile disk listesi ve pkexec/purgekit-helper üzerinden salt-okunur S.M.A.R.T. sağlık denetimi."""
 
 LOCAL_RELEASE_NOTES_EN = """PurgeKit v1.0.2
 • Fixed side-by-side left sidebar layout (Overview, Cleanup categories, Large Files, Disk Health, About) — content pane is always visible.
 • Home Directory Usage bar rebuilt with pure GTK 4 CSS (no extra Cairo binding required).
-• Disk Health tab: physical disk discovery via lsblk and read-only S.M.A.R.T. inspection via pkexec/purgekit-helper.
-• About page: release notes, manual update check, and SHA-256 verified .deb updater."""
+• Security hardening: O_NOFOLLOW / TOCTOU, hardlink, and mount boundary protections; strict distro-matched updater.
+• Disk Health tab: physical disk discovery via lsblk and read-only S.M.A.R.T. inspection via pkexec/purgekit-helper."""
 
 
 @dataclass
@@ -59,12 +76,15 @@ def parse_semver(version_str: str) -> Tuple[int, int, int]:
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
 
 
-def detect_distro_tag(os_release_text: Optional[str] = None) -> str:
-    """Detects target .deb distro tag from /etc/os-release (ubuntu, pardus, debian12, debian13)."""
+def detect_distro_tag(os_release_text: Optional[str] = None) -> Optional[str]:
+    """Detects exact supported .deb distro tag from /etc/os-release.
+
+    Returns one of ('ubuntu', 'pardus', 'debian12', 'debian13'), or None if unsupported.
+    """
     if os_release_text is None:
         os_rel = Path("/etc/os-release")
         if not os_rel.is_file():
-            return "debian12"
+            return None
         os_release_text = os_rel.read_text(encoding="utf-8", errors="ignore")
 
     kv: Dict[str, str] = {}
@@ -86,8 +106,24 @@ def detect_distro_tag(os_release_text: Optional[str] = None) -> str:
     if distro_id == "debian":
         if version_id.startswith("13") or codename == "trixie":
             return "debian13"
-        return "debian12"
-    return "debian12"
+        if version_id.startswith("12") or codename == "bookworm":
+            return "debian12"
+        return None
+    return None
+
+
+def is_trusted_download_url(url: str) -> bool:
+    """Allows ONLY HTTPS URLs on trusted GitHub release asset domains."""
+    return isinstance(url, str) and url.startswith(ALLOWED_DOWNLOAD_PREFIXES)
+
+
+class _TrustedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validates every HTTP redirect destination against trusted HTTPS GitHub domains."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        if not is_trusted_download_url(newurl):
+            raise ValueError(f"Fail-closed: rejected untrusted redirect target: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def check_latest_release(current_version: str, timeout: int = 8) -> UpdateCheckResult:
@@ -100,7 +136,10 @@ def check_latest_release(current_version: str, timeout: int = 8) -> UpdateCheckR
         },
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
+        raw = resp.read(MAX_SUMS_BYTES + 1)
+        if len(raw) > MAX_SUMS_BYTES:
+            raise ValueError("GitHub API response exceeded safety limit")
+        payload = json.loads(raw.decode("utf-8"))
 
     tag_name = str(payload.get("tag_name", "")).strip()
     latest_ver = tag_name.lstrip("vV") or current_version
@@ -125,6 +164,17 @@ def check_latest_release(current_version: str, timeout: int = 8) -> UpdateCheckR
     )
 
 
+def compute_sha256(file_path: Path) -> str:
+    h = hashlib.sha256()
+    with file_path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
 def verify_sha256(file_path: Path, checksums_text: str) -> bool:
     """Fail-closed SHA-256 verification against a SHA256SUMS.txt file."""
     target_name = file_path.name
@@ -141,78 +191,181 @@ def verify_sha256(file_path: Path, checksums_text: str) -> bool:
     if not expected_hash:
         return False
 
-    h = hashlib.sha256()
-    with file_path.open("rb") as fh:
+    return compute_sha256(file_path) == expected_hash
+
+
+def verify_detached_signature(
+    file_path: Path, sig_path: Optional[Path] = None
+) -> Tuple[bool, str]:
+    """Extensibility hook for future publisher signature verification (minisign / GPG).
+
+    Currently returns (True, 'not_configured') when no detached signature is present,
+    so callers can enforce cryptographic publisher identity once release signing keys
+    are published.
+    """
+    _ = file_path
+    if sig_path is None:
+        return (True, "not_configured")
+    return (False, "Detached signature verification backend not yet enabled")
+
+
+def _stream_to_file_limited(stream: BinaryIO, dest: Path, max_bytes: int) -> int:
+    """Copies bytes from stream to dest, aborting immediately if max_bytes is exceeded."""
+    written = 0
+    with dest.open("wb") as out:
         while True:
-            chunk = fh.read(65536)
+            chunk = stream.read(65536)
             if not chunk:
                 break
-            h.update(chunk)
-    return h.hexdigest().lower() == expected_hash
+            written += len(chunk)
+            if written > max_bytes:
+                raise ValueError(
+                    f"Download exceeded maximum allowed size ({max_bytes} bytes)"
+                )
+            out.write(chunk)
+    return written
 
 
-def _safe_download(url: str, dest: Path, user_agent: str, timeout: int = 30) -> None:
-    if not url.startswith(ALLOWED_DOWNLOAD_PREFIXES):
-        raise ValueError(f"Rejected untrusted download URL: {url}")
+def _safe_download(
+    url: str, dest: Path, user_agent: str, max_bytes: int, timeout: int = 30
+) -> int:
+    if not is_trusted_download_url(url):
+        raise ValueError(f"Fail-closed: rejected untrusted download URL: {url}")
+
+    opener = urllib.request.build_opener(_TrustedRedirectHandler())
     req = urllib.request.Request(url, headers={"User-Agent": user_agent})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        with dest.open("wb") as out:
-            shutil.copyfileobj(resp, out)
+    with opener.open(req, timeout=timeout) as resp:
+        final_url = resp.geturl()
+        if not is_trusted_download_url(final_url):
+            raise ValueError(
+                f"Fail-closed: final redirect URL is not trusted: {final_url}"
+            )
+        cl = resp.headers.get("Content-Length")
+        if cl is not None:
+            try:
+                if int(cl) > max_bytes:
+                    raise ValueError(
+                        f"Content-Length ({cl}) exceeds maximum allowed size ({max_bytes})"
+                    )
+            except ValueError as exc:
+                if "exceeds maximum" in str(exc):
+                    raise
+        return _stream_to_file_limited(resp, dest, max_bytes)
+
+
+def select_distro_asset(
+    release: UpdateCheckResult, distro_tag: Optional[str]
+) -> ReleaseAsset:
+    """Strictly selects ONLY the exact distro-matched .deb asset (no generic fallback)."""
+    if not distro_tag or distro_tag not in SUPPORTED_DISTRO_TAGS:
+        raise RuntimeError(
+            "Fail-closed: unsupported distribution for automatic .deb update. "
+            "Please download manually from GitHub Releases."
+        )
+
+    suffix = f"-{distro_tag}_amd64.deb"
+    for name, asset in release.assets.items():
+        if name.endswith(suffix):
+            return asset
+
+    raise RuntimeError(
+        f"Fail-closed: no matching '{suffix}' package found in release v{release.latest_version}"
+    )
 
 
 def download_and_verify_deb(
     release: UpdateCheckResult, distro_tag: Optional[str] = None
-) -> Path:
-    """Downloads matching .deb and SHA256SUMS.txt to a temp dir and enforces SHA-256 match."""
-    tag = distro_tag or detect_distro_tag()
-    deb_asset: Optional[ReleaseAsset] = None
+) -> Tuple[Path, str, str]:
+    """Downloads exact distro .deb + SHA256SUMS.txt into a secure temp dir and verifies SHA-256.
 
-    # Prefer exact distro tag match (e.g. purgekit_1.0.2-ubuntu_amd64.deb)
-    for name, asset in release.assets.items():
-        if name.endswith(f"-{tag}_amd64.deb"):
-            deb_asset = asset
-            break
-
-    # Fallback to debian12 if specific distro asset isn't present
-    if deb_asset is None:
-        for name, asset in release.assets.items():
-            if name.endswith("-debian12_amd64.deb") or name.endswith("_amd64.deb"):
-                deb_asset = asset
-                break
+    Returns (deb_path, distro_tag, sha256_hex).
+    """
+    tag = distro_tag if distro_tag is not None else detect_distro_tag()
+    deb_asset = select_distro_asset(release, tag)
+    assert tag is not None
 
     sums_asset = release.assets.get("SHA256SUMS.txt")
-    if deb_asset is None:
-        raise RuntimeError(f"No matching .deb asset found for distro '{tag}'")
     if sums_asset is None:
         raise RuntimeError("Fail-closed: SHA256SUMS.txt missing from release assets")
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="purgekit-update-"))
+    os.chmod(tmp_dir, 0o700)
     deb_path = tmp_dir / deb_asset.name
     sums_path = tmp_dir / "SHA256SUMS.txt"
     ua = f"PurgeKit/{release.current_version}"
 
     try:
-        _safe_download(deb_asset.download_url, deb_path, ua, timeout=60)
-        _safe_download(sums_asset.download_url, sums_path, ua, timeout=15)
+        _safe_download(deb_asset.download_url, deb_path, ua, MAX_DEB_BYTES, timeout=60)
+        _safe_download(sums_asset.download_url, sums_path, ua, MAX_SUMS_BYTES, timeout=15)
         sums_text = sums_path.read_text(encoding="utf-8", errors="ignore")
         if not verify_sha256(deb_path, sums_text):
             raise ValueError(
                 f"Fail-closed: SHA-256 checksum mismatch for {deb_asset.name}"
             )
-        return deb_path
+        sig_ok, sig_msg = verify_detached_signature(deb_path, None)
+        if not sig_ok:
+            raise ValueError(f"Fail-closed: signature check failed: {sig_msg}")
+        digest = compute_sha256(deb_path)
+        return (deb_path, tag, digest)
     except Exception:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
 
 
-def install_verified_deb(deb_path: Path) -> Tuple[bool, str]:
-    """Installs an already SHA-256-verified .deb via pkexec apt-get install -y."""
+def record_update_history(
+    version: str,
+    distro_tag: str,
+    sha256_hex: str,
+    status: str,
+    history_file: Optional[Path] = None,
+) -> None:
+    """Appends a local update audit entry to ~/.local/state/purgekit/update_history.json."""
+    target = history_file or (
+        Path.home() / ".local" / "state" / "purgekit" / "update_history.json"
+    )
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        entries: List[dict] = []
+        if target.is_file():
+            try:
+                loaded = json.loads(target.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    entries = loaded
+            except (json.JSONDecodeError, OSError):
+                entries = []
+
+        entries.append(
+            {
+                "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                ),
+                "version": version,
+                "distro": distro_tag,
+                "sha256": sha256_hex,
+                "status": status,
+            }
+        )
+        # Keep last 25 records
+        target.write_text(json.dumps(entries[-25:], indent=2), encoding="utf-8")
+    except OSError:
+        # Never fail an update just because history logging was unwritable
+        pass
+
+
+def install_verified_deb(
+    deb_path: Path,
+    version: str = "",
+    distro_tag: str = "",
+    sha256_hex: str = "",
+) -> Tuple[bool, str]:
+    """Installs an already SHA-256-verified .deb via pkexec apt-get install -y and cleans up."""
     if not deb_path.is_file() or deb_path.suffix != ".deb":
         return (False, "Invalid .deb package path")
 
     pkexec = shutil.which("pkexec")
     apt_get = shutil.which("apt-get")
     if not pkexec or not apt_get:
+        record_update_history(version, distro_tag, sha256_hex, "manual_required")
         return (False, "pkexec or apt-get not available")
 
     proc = subprocess.run(
@@ -222,8 +375,14 @@ def install_verified_deb(deb_path: Path) -> Tuple[bool, str]:
         check=False,
     )
     if proc.returncode in (126, 127):
+        record_update_history(version, distro_tag, sha256_hex, "auth_cancelled")
         return (False, "auth_cancelled")
     if proc.returncode != 0:
         err = proc.stderr.strip() or proc.stdout.strip() or f"apt-get exit {proc.returncode}"
+        record_update_history(version, distro_tag, sha256_hex, "install_failed")
         return (False, err)
+
+    # Clean up temporary download directory after successful installation
+    shutil.rmtree(deb_path.parent, ignore_errors=True)
+    record_update_history(version, distro_tag, sha256_hex, "installed")
     return (True, "ok")

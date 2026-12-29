@@ -337,6 +337,7 @@ pub fn scan_item(item: &CleanerItem, home_dir: &Path) -> ScanItemResult {
                 must_be_inside: Some(home_dir.to_path_buf()),
                 delete_mode: DeleteMode::Permanent,
                 trash_home: None,
+                ..Default::default()
             };
             for path in paths {
                 match process_directory(&path, &opts) {
@@ -367,6 +368,7 @@ pub fn scan_item(item: &CleanerItem, home_dir: &Path) -> ScanItemResult {
                 must_be_inside: None,
                 delete_mode: DeleteMode::Permanent,
                 trash_home: None,
+                ..Default::default()
             };
             for raw in *abs_paths {
                 match process_directory(Path::new(raw), &opts) {
@@ -505,6 +507,7 @@ pub fn clean_user_items(
                     must_be_inside: Some(home_dir.to_path_buf()),
                     delete_mode: effective_mode,
                     trash_home: Some(home_dir.to_path_buf()),
+                    ..Default::default()
                 };
                 for path in paths {
                     match process_directory(&path, &opts) {
@@ -620,6 +623,7 @@ pub fn clean_admin_items(ids: &[String]) -> Vec<CleanItemResult> {
                     must_be_inside: None,
                     delete_mode: DeleteMode::Permanent,
                     trash_home: None,
+                    ..Default::default()
                 };
                 for raw in *abs_paths {
                     match process_directory(Path::new(raw), &opts) {
@@ -698,6 +702,8 @@ fn merge_stats(dst: &mut FsStats, src: FsStats) {
     dst.files += src.files;
     dst.dirs += src.dirs;
     dst.skipped_symlinks += src.skipped_symlinks;
+    dst.skipped_hardlinks += src.skipped_hardlinks;
+    dst.skipped_mounts += src.skipped_mounts;
     dst.skipped_protected += src.skipped_protected;
     dst.errors.extend(src.errors);
 }
@@ -786,6 +792,22 @@ mod tests {
         let res = clean_user_items(&home, &["apt_cache".to_string()], DeleteMode::Trash);
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].status, "rejected");
+    }
+
+    #[test]
+    fn rejects_unknown_and_malformed_catalog_ids() {
+        let home = std::env::temp_dir();
+        let u = clean_user_items(
+            &home,
+            &["../etc/passwd".to_string(), "nonexistent_item".to_string()],
+            DeleteMode::Trash,
+        );
+        assert_eq!(u.len(), 2);
+        assert!(u.iter().all(|r| r.status == "rejected"));
+
+        let a = clean_admin_items(&["bad;id".to_string(), "does_not_exist".to_string()]);
+        assert_eq!(a.len(), 2);
+        assert!(a.iter().all(|r| r.status == "rejected"));
     }
 
     #[test]
