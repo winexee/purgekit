@@ -3,11 +3,31 @@
 > **TR:** Hızlı, güvenli ve modern Linux sistem temizleyici — BleachBit'in güvenli alternatifi, Wise Disk Cleaner sadeliğinde tek pencereli GTK 4 / Libadwaita deneyimi.  
 > **EN:** Fast, safe, and modern Linux system cleaner — a secure alternative to BleachBit with Wise Disk Cleaner-level clarity in a single GTK 4 / Libadwaita window.
 
-Repo: [https://github.com/winexee/purgekit](https://github.com/winexee/purgekit)
+- **Repo:** https://github.com/winexee/purgekit
+- **İndirilebilir Sürümler / Releases:** https://github.com/winexee/purgekit/releases
 
 ---
 
-## Özellikler / Features (v1.0.0)
+## İndirilebilir Paketler / Downloadable Releases (v1.0.1)
+
+Tüm hazır `.deb` paketleri ve `SHA256SUMS.txt` doğrulama dosyası [GitHub Releases](https://github.com/winexee/purgekit/releases) sayfasında yayınlanır:
+
+| Dağıtım / Distribution | Paket Adı / Package | Kurulum Komutu / Install Command |
+| :--- | :--- | :--- |
+| **Ubuntu 24.04 LTS / 24.10+** | `purgekit_1.0.1-ubuntu_amd64.deb` | `sudo apt install ./purgekit_1.0.1-ubuntu_amd64.deb` |
+| **Pardus 23** | `purgekit_1.0.1-pardus_amd64.deb` | `sudo apt install ./purgekit_1.0.1-pardus_amd64.deb` |
+| **Debian 12 (Bookworm)** | `purgekit_1.0.1-debian12_amd64.deb` | `sudo apt install ./purgekit_1.0.1-debian12_amd64.deb` |
+| **Debian 13 (Trixie)** | `purgekit_1.0.1-debian13_amd64.deb` | `sudo apt install ./purgekit_1.0.1-debian13_amd64.deb` |
+
+Kurulumdan sonra uygulamayı normal kullanıcı olarak başlatın:
+
+```bash
+purgekit
+```
+
+---
+
+## Özellikler / Features (v1.0.1)
 
 - **Tek Uygulama, Güvenli Yetkilendirme (Single App + Fail-Closed `pkexec`):**
   - Menüde yalnızca tek bir `PurgeKit` girişi vardır; GTK arayüzü **her zaman normal kullanıcıyla** açılır (`root` olarak çalışmayı reddeder).
@@ -23,27 +43,18 @@ Repo: [https://github.com/winexee/purgekit](https://github.com/winexee/purgekit)
 - **Büyük Dosyalar / Disk Analizörü:**
   - `$HOME` içinde sembolik linkleri takip etmeden 50 MB / 100 MB / 250 MB / 500 MB+ büyük dosyaları ve en çok yer kaplayan klasörleri listeler; **Klasörde Aç** ve **Çöp Kutusuna Taşı** eylemleri sunar.
 - **Güvenli Silme Modu:**
-  - Kullanıcı öğeleri için varsayılan **Çöp Kutusuna Taşı (geri alınabilir)** veya **Kalıcı Sil** seçimi.
+  - Kullanıcı öğeleri için varsayılan **Çöp Kutusuna Taşı (FreeDesktop `.trashinfo` ile geri alınabilir)** veya **Kalıcı Sil** seçimi.
 - **Modern & Uyumlu Arayüz:**
   - GTK 4.8.3 / Libadwaita 1.2.2 uyumlu (Ubuntu 24.04+, Debian 12/13, Pardus 23).
   - Açık/koyu tema, TR/EN dil geçişi, **Önerilenleri Seç / Tümünü Seç** kısayolları, SVG uygulama ikonu ve **Hakkında** penceresi.
 
 ---
 
-## Kurulum / Installation (.deb)
-
-```bash
-# GitHub Releases veya Actions çıktısından .deb paketini indirin / Download .deb
-sudo apt install ./purgekit_1.0.0_amd64.deb
-
-# Normal kullanıcı olarak başlatın / Launch as normal user
-purgekit
-```
-
 ## Geliştirme ve Derleme / Development & Build
 
 ```bash
-# 1. Rust birim testleri / Run Rust unit tests
+# 1. Clippy ve Rust birim testleri / Clippy & Rust unit tests
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 # 2. Release ikililerini derle / Build release binaries
@@ -54,6 +65,8 @@ python3 -m py_compile gui/purgekit_gui.py gui/purgekit_app/*.py
 
 # 4. Yerel .deb paketi üret / Build local .deb package
 ./scripts/build-deb.sh
+# İsteğe bağlı dağıtım etiketi ile / With optional distro tag:
+DISTRO_TAG=ubuntu ./scripts/build-deb.sh
 
 # 5. Normal kullanıcı olarak çalıştır / Run locally
 python3 gui/purgekit_gui.py

@@ -303,14 +303,9 @@ fn process_broken_desktop_and_empty_caches(
             }
             if meta.is_dir() {
                 if let Ok(mut sub) = fs::read_dir(&path) {
-                    if sub.next().is_none() {
-                        if dry_run {
-                            stats.dirs += 1;
-                            stats.files += 1;
-                        } else if fs::remove_dir(&path).is_ok() {
-                            stats.dirs += 1;
-                            stats.files += 1;
-                        }
+                    if sub.next().is_none() && (dry_run || fs::remove_dir(&path).is_ok()) {
+                        stats.dirs += 1;
+                        stats.files += 1;
                     }
                 }
             }

@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "purgekit-core"
-version = "1.0.0"
+version = "1.0.1"
 
 [[package]]
 name = "purgekit-helper"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "purgekit-core",
 ]

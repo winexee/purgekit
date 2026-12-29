@@ -114,12 +114,14 @@ pub fn analyze_large_files(
         }
     }
 
-    report.files.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    report
+        .files
+        .sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
     report.files.truncate(max_files);
 
     report
         .top_dirs
-        .sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+        .sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
     report.top_dirs.truncate(max_dirs);
 
     report

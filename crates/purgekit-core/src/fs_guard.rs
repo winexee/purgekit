@@ -177,8 +177,31 @@ fn percent_encode_path(path: &str) -> String {
     out
 }
 
+/// Formats a Unix timestamp (seconds since 1970-01-01 UTC) as ISO-8601 `YYYY-MM-DDTHH:MM:SS`
+/// using Howard Hinnant's civil-from-days algorithm (zero external dependencies).
+fn format_utc_timestamp(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let secs_of_day = unix_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}")
+}
+
 /// Moves a single regular file safely into FreeDesktop Trash (`$HOME/.local/share/Trash`).
-/// Refuses symlinks, directories, traversal paths, or files outside `home_dir`.
+/// Refuses symlinks, directories, traversal paths, files already in Trash, or files outside `home_dir`.
 pub fn move_file_to_trash(file_path: &Path, home_dir: &Path) -> Result<u64, GuardError> {
     let canonical = validate_target_root(file_path, Some(home_dir))?;
     let meta = fs::symlink_metadata(&canonical)
@@ -195,6 +218,15 @@ pub fn move_file_to_trash(file_path: &Path, home_dir: &Path) -> Result<u64, Guar
     }
 
     let trash_root = home_dir.join(".local/share/Trash");
+    if let Ok(canon_trash) = fs::canonicalize(&trash_root) {
+        if canonical.starts_with(&canon_trash) {
+            return Err(GuardError::Io(format!(
+                "File is already inside Trash: {}",
+                canonical.display()
+            )));
+        }
+    }
+
     let trash_files = trash_root.join("files");
     let trash_info = trash_root.join("info");
     fs::create_dir_all(&trash_files)
@@ -227,8 +259,9 @@ pub fn move_file_to_trash(file_path: &Path, home_dir: &Path) -> Result<u64, Guar
     let dst_info = trash_info.join(format!("{candidate_name}.trashinfo"));
 
     let encoded_orig = percent_encode_path(&canonical.to_string_lossy());
+    let deletion_date = format_utc_timestamp(stamp);
     let info_content = format!(
-        "[Trash Info]\nPath={encoded_orig}\nDeletionDate=2026-01-01T00:00:00\n"
+        "[Trash Info]\nPath={encoded_orig}\nDeletionDate={deletion_date}\n"
     );
     fs::write(&dst_info, info_content)
         .map_err(|e| GuardError::Io(format!("write trashinfo: {e}")))?;
@@ -632,12 +665,23 @@ mod tests {
         assert_eq!(stats.files, 1);
         assert_eq!(stats.bytes, 11);
         assert!(!file.exists(), "Original file should be moved");
-        assert!(fake_home.join(".local/share/Trash/files/sample.dat").exists());
-        assert!(fake_home
-            .join(".local/share/Trash/info/sample.dat.trashinfo")
-            .exists());
+        let trashed = fake_home.join(".local/share/Trash/files/sample.dat");
+        let info = fake_home.join(".local/share/Trash/info/sample.dat.trashinfo");
+        assert!(trashed.exists());
+        assert!(info.exists());
+        let info_text = fs::read_to_string(&info).unwrap();
+        assert!(info_text.contains("DeletionDate=20"));
+
+        // Re-trashing a file already inside Trash must be rejected
+        assert!(move_file_to_trash(&trashed, &fake_home).is_err());
 
         let _ = fs::remove_dir_all(&fake_home);
+    }
+
+    #[test]
+    fn formats_utc_timestamp_accurately() {
+        assert_eq!(format_utc_timestamp(0), "1970-01-01T00:00:00");
+        assert_eq!(format_utc_timestamp(1_735_689_600), "2025-01-01T00:00:00");
     }
 
     #[test]

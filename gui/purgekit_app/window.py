@@ -124,7 +124,11 @@ class PurgeKitWindow(Adw.ApplicationWindow):
 
     def _install_css(self) -> None:
         provider = Gtk.CssProvider()
-        provider.load_from_data(APP_CSS.encode("utf-8"))
+        # Compatible with GTK 4.8.3 (Debian 12 / Pardus 23) and GTK 4.12+ (Ubuntu 24.04 / Debian 13)
+        if hasattr(provider, "load_from_string"):
+            provider.load_from_string(APP_CSS)
+        else:
+            provider.load_from_data(APP_CSS.encode("utf-8"))
         display = Gdk.Display.get_default()
         if display is not None:
             Gtk.StyleContext.add_provider_for_display(
@@ -165,17 +169,19 @@ class PurgeKitWindow(Adw.ApplicationWindow):
         root_box.append(header)
         root_box.append(self.view_stack)
 
-        # Build Tab 1: Cleaner
+        # Build Tab 1: Cleaner (add_titled + set_icon_name works across Libadwaita 1.0 - 1.9)
         cleaner_page = self._build_cleaner_tab()
-        self.cleaner_stack_page = self.view_stack.add_titled_with_icon(
-            cleaner_page, "cleaner", "Temizleyici", "edit-clear-all-symbolic"
+        self.cleaner_stack_page = self.view_stack.add_titled(
+            cleaner_page, "cleaner", "Temizleyici"
         )
+        self.cleaner_stack_page.set_icon_name("edit-clear-all-symbolic")
 
         # Build Tab 2: Large Files
         lf_page = self._build_large_files_tab()
-        self.lf_stack_page = self.view_stack.add_titled_with_icon(
-            lf_page, "large_files", "Büyük Dosyalar", "drive-harddisk-symbolic"
+        self.lf_stack_page = self.view_stack.add_titled(
+            lf_page, "large_files", "Büyük Dosyalar"
         )
+        self.lf_stack_page.set_icon_name("drive-harddisk-symbolic")
 
     def _build_cleaner_tab(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()

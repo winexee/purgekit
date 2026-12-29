@@ -1,3 +1,14 @@
+purgekit (1.0.1-1) bookworm; urgency=medium
+
+  * Release 1.0.1 with multi-distro .deb packaging (Ubuntu, Debian 12,
+    Pardus 23, Debian 13) and automated GitHub Releases.
+  * Fixed clippy lints in purgekit-core.
+  * Replaced static .trashinfo DeletionDate with real UTC ISO-8601 timestamp
+    and prevented re-trashing files already in Trash.
+  * Improved GTK 4.8.3 / Libadwaita 1.2.2 forward/backward compatibility.
+
+ -- PurgeKit Contributors <maintainers@purgekit.tr>  Tue, 29 Dec 2026 23:15:00 +0300
+
 purgekit (1.0.0-1) bookworm; urgency=medium
 
   * Release 1.0.0 candidate of PurgeKit.

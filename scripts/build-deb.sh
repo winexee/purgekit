@@ -5,10 +5,18 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 VERSION="${1:-$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)}"
+DISTRO_TAG="${DISTRO_TAG:-${2:-}}"
 ARCH="$(dpkg --print-architecture)"
 PKG_NAME="purgekit"
-STAGE_DIR="$ROOT_DIR/dist/pkg-${PKG_NAME}_${VERSION}_${ARCH}"
-OUT_DEB="$ROOT_DIR/dist/${PKG_NAME}_${VERSION}_${ARCH}.deb"
+
+if [[ -n "$DISTRO_TAG" ]]; then
+    FULL_VERSION="${VERSION}-${DISTRO_TAG}"
+else
+    FULL_VERSION="${VERSION}"
+fi
+
+STAGE_DIR="$ROOT_DIR/dist/pkg-${PKG_NAME}_${FULL_VERSION}_${ARCH}"
+OUT_DEB="$ROOT_DIR/dist/${PKG_NAME}_${FULL_VERSION}_${ARCH}.deb"
 
 if [[ ! -x "$ROOT_DIR/target/release/purgekit-cli" ]] || [[ ! -x "$ROOT_DIR/target/release/purgekit-helper" ]]; then
     echo "Release binaries not found; building with cargo build --release --workspace..."
@@ -40,7 +48,7 @@ INSTALLED_SIZE="$(du -sk "$STAGE_DIR/usr" | awk '{print $1}')"
 
 cat > "$STAGE_DIR/DEBIAN/control" <<EOF
 Package: ${PKG_NAME}
-Version: ${VERSION}
+Version: ${FULL_VERSION}
 Section: utils
 Priority: optional
 Architecture: ${ARCH}
@@ -59,6 +67,6 @@ mkdir -p "$ROOT_DIR/dist"
 dpkg-deb --build --root-owner-group "$STAGE_DIR" "$OUT_DEB"
 rm -rf "$STAGE_DIR"
 
-(cd "$ROOT_DIR/dist" && sha256sum "$(basename "$OUT_DEB")" > SHA256SUMS.txt)
+(cd "$ROOT_DIR/dist" && sha256sum "$(basename "$OUT_DEB")" > "SHA256SUMS-${FULL_VERSION}.txt")
 echo "Built package: $OUT_DEB"
-cat "$ROOT_DIR/dist/SHA256SUMS.txt"
+cat "$ROOT_DIR/dist/SHA256SUMS-${FULL_VERSION}.txt"
