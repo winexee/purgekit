@@ -1,7 +1,9 @@
 //! Built-in PurgeKit cleanup catalog organized into three intuitive categories:
-//! - `common`: Browser caches, thumbnails, trash, user app caches
-//! - `system`: APT cache, systemd journald logs, system temp files, Flatpak/Snap remnants (admin)
-//! - `developer`: Cargo, pip, npm, uv/yarn caches
+//! - `common`: Browser caches & optional cookies/sessions, thumbnails, Flatpak app caches,
+//!   trash, shader/font caches, broken user .desktop entries & empty caches
+//! - `system`: APT/Pacman caches, systemd journald logs, unused Flatpak runtimes,
+//!   disabled Snap revisions, system temp files, package remnants (admin via pkexec)
+//! - `developer`: Cargo, pip, npm, yarn/pnpm caches
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -44,7 +46,12 @@ pub enum CleanupAction {
     UserPaths {
         rel_globs: &'static [&'static str],
         excluded_names: &'static [&'static str],
+        /// When true (e.g. Trash itself), always delete permanently even in Trash mode.
+        always_permanent: bool,
     },
+    /// Broken `~/.local/share/applications/*.desktop` files (missing `Exec=` binary)
+    /// and empty stale cache directories under `~/.cache`.
+    BrokenDesktopAndEmptyCaches,
     /// Clean contents of fixed, allowlisted system paths (admin-only).
     SystemPaths {
         abs_paths: &'static [&'static str],
@@ -57,6 +64,10 @@ pub enum CleanupAction {
         scan_path: &'static str,
         vacuum_time: &'static str,
     },
+    /// Unused Flatpak runtimes (`flatpak uninstall --unused` dry-run / admin clean).
+    FlatpakUnusedRuntimes,
+    /// Disabled Snap revisions (`snap list --all` -> `snap remove <name> --revision=<rev>`).
+    SnapDisabledRevisions,
 }
 
 #[derive(Debug, Clone)]
@@ -87,6 +98,7 @@ pub fn catalog_items() -> Vec<CleanerItem> {
                     ".var/app/org.mozilla.firefox/cache/mozilla/firefox/*/cache2",
                 ],
                 excluded_names: &[],
+                always_permanent: false,
             },
         },
         CleanerItem {
@@ -103,6 +115,7 @@ pub fn catalog_items() -> Vec<CleanerItem> {
                 "brave-browser",
                 "vivaldi-bin",
                 "msedge",
+                "microsoft-edge",
             ],
             action: CleanupAction::UserPaths {
                 rel_globs: &[
@@ -112,8 +125,42 @@ pub fn catalog_items() -> Vec<CleanerItem> {
                     ".cache/chromium/*/Code Cache",
                     ".cache/BraveSoftware/Brave-Browser/*/Cache",
                     ".cache/BraveSoftware/Brave-Browser/*/Code Cache",
+                    ".cache/microsoft-edge/*/Cache",
+                    ".cache/microsoft-edge/*/Code Cache",
                 ],
                 excluded_names: &[],
+                always_permanent: false,
+            },
+        },
+        CleanerItem {
+            id: "browser_sessions_cookies",
+            category: Category::Common,
+            risk: RiskLevel::Caution,
+            requires_admin: false,
+            default_selected: false,
+            watch_processes: &[
+                "firefox",
+                "firefox-esr",
+                "firefox-bin",
+                "chrome",
+                "chromium",
+                "chromium-browser",
+                "brave",
+                "brave-browser",
+                "msedge",
+                "microsoft-edge",
+            ],
+            action: CleanupAction::UserPaths {
+                rel_globs: &[
+                    ".mozilla/firefox/*/cookies.sqlite",
+                    ".mozilla/firefox/*/sessionstore.jsonlz4",
+                    ".config/google-chrome/*/Cookies",
+                    ".config/chromium/*/Cookies",
+                    ".config/BraveSoftware/Brave-Browser/*/Cookies",
+                    ".config/microsoft-edge/*/Cookies",
+                ],
+                excluded_names: &[],
+                always_permanent: false,
             },
         },
         CleanerItem {
@@ -124,20 +171,28 @@ pub fn catalog_items() -> Vec<CleanerItem> {
             default_selected: true,
             watch_processes: &[],
             action: CleanupAction::UserPaths {
-                rel_globs: &[".cache/thumbnails"],
+                rel_globs: &[
+                    ".cache/thumbnails/normal",
+                    ".cache/thumbnails/large",
+                    ".cache/thumbnails/x-large",
+                    ".cache/thumbnails/xx-large",
+                    ".cache/thumbnails/fail",
+                ],
                 excluded_names: &[],
+                always_permanent: false,
             },
         },
         CleanerItem {
-            id: "user_trash",
+            id: "flatpak_app_caches",
             category: Category::Common,
-            risk: RiskLevel::Caution,
+            risk: RiskLevel::Safe,
             requires_admin: false,
-            default_selected: false,
-            watch_processes: &[],
+            default_selected: true,
+            watch_processes: &["flatpak"],
             action: CleanupAction::UserPaths {
-                rel_globs: &[".local/share/Trash/files", ".local/share/Trash/info"],
+                rel_globs: &[".var/app/*/cache"],
                 excluded_names: &[],
+                always_permanent: false,
             },
         },
         CleanerItem {
@@ -150,6 +205,29 @@ pub fn catalog_items() -> Vec<CleanerItem> {
             action: CleanupAction::UserPaths {
                 rel_globs: &[".cache/mesa_shader_cache", ".cache/fontconfig"],
                 excluded_names: &[],
+                always_permanent: false,
+            },
+        },
+        CleanerItem {
+            id: "broken_desktop_entries",
+            category: Category::Common,
+            risk: RiskLevel::Caution,
+            requires_admin: false,
+            default_selected: false,
+            watch_processes: &[],
+            action: CleanupAction::BrokenDesktopAndEmptyCaches,
+        },
+        CleanerItem {
+            id: "user_trash",
+            category: Category::Common,
+            risk: RiskLevel::Caution,
+            requires_admin: false,
+            default_selected: false,
+            watch_processes: &[],
+            action: CleanupAction::UserPaths {
+                rel_globs: &[".local/share/Trash/files", ".local/share/Trash/info"],
+                excluded_names: &[],
+                always_permanent: true,
             },
         },
         // ==================== SYSTEM & PACKAGES (ADMIN) ====================
@@ -168,6 +246,20 @@ pub fn catalog_items() -> Vec<CleanerItem> {
             },
         },
         CleanerItem {
+            id: "pacman_cache",
+            category: Category::System,
+            risk: RiskLevel::Safe,
+            requires_admin: true,
+            default_selected: false,
+            watch_processes: &["pacman", "pamac", "yay", "paru"],
+            action: CleanupAction::SystemPaths {
+                abs_paths: &["/var/cache/pacman/pkg"],
+                allowed_extensions: Some(&["zst", "xz", "gz"]),
+                excluded_names: &["db.lck"],
+                min_age_secs: None,
+            },
+        },
+        CleanerItem {
             id: "journald_logs",
             category: Category::System,
             risk: RiskLevel::Safe,
@@ -178,6 +270,24 @@ pub fn catalog_items() -> Vec<CleanerItem> {
                 scan_path: "/var/log/journal",
                 vacuum_time: "7d",
             },
+        },
+        CleanerItem {
+            id: "flatpak_unused",
+            category: Category::System,
+            risk: RiskLevel::Safe,
+            requires_admin: true,
+            default_selected: false,
+            watch_processes: &["flatpak"],
+            action: CleanupAction::FlatpakUnusedRuntimes,
+        },
+        CleanerItem {
+            id: "snap_disabled_revisions",
+            category: Category::System,
+            risk: RiskLevel::Safe,
+            requires_admin: true,
+            default_selected: false,
+            watch_processes: &[],
+            action: CleanupAction::SnapDisabledRevisions,
         },
         CleanerItem {
             id: "system_tmp",
@@ -210,7 +320,7 @@ pub fn catalog_items() -> Vec<CleanerItem> {
             risk: RiskLevel::Caution,
             requires_admin: true,
             default_selected: false,
-            watch_processes: &["snapd", "packagekitd", "flatpak"],
+            watch_processes: &["packagekitd"],
             action: CleanupAction::SystemPaths {
                 abs_paths: &["/var/lib/snapd/cache", "/var/cache/PackageKit"],
                 allowed_extensions: None,
@@ -233,6 +343,7 @@ pub fn catalog_items() -> Vec<CleanerItem> {
                     ".cargo/git/checkouts",
                 ],
                 excluded_names: &[],
+                always_permanent: false,
             },
         },
         CleanerItem {
@@ -245,6 +356,7 @@ pub fn catalog_items() -> Vec<CleanerItem> {
             action: CleanupAction::UserPaths {
                 rel_globs: &[".cache/pip"],
                 excluded_names: &[],
+                always_permanent: false,
             },
         },
         CleanerItem {
@@ -255,8 +367,22 @@ pub fn catalog_items() -> Vec<CleanerItem> {
             default_selected: false,
             watch_processes: &["npm", "node"],
             action: CleanupAction::UserPaths {
-                rel_globs: &[".npm/_cacache", ".cache/yarn"],
+                rel_globs: &[".npm/_cacache"],
                 excluded_names: &[],
+                always_permanent: false,
+            },
+        },
+        CleanerItem {
+            id: "dev_yarn_pnpm_cache",
+            category: Category::Developer,
+            risk: RiskLevel::Safe,
+            requires_admin: false,
+            default_selected: false,
+            watch_processes: &["yarn", "pnpm", "node"],
+            action: CleanupAction::UserPaths {
+                rel_globs: &[".cache/yarn", ".local/share/pnpm/store", ".cache/pnpm"],
+                excluded_names: &[],
+                always_permanent: false,
             },
         },
     ]
@@ -300,6 +426,13 @@ mod tests {
         }
         assert!(items.iter().any(|i| i.requires_admin));
         assert!(items.iter().any(|i| !i.requires_admin));
+    }
+
+    #[test]
+    fn browser_cookies_are_caution_and_default_off() {
+        let item = find_item("browser_sessions_cookies").unwrap();
+        assert_eq!(item.risk, RiskLevel::Caution);
+        assert!(!item.default_selected);
     }
 
     #[test]

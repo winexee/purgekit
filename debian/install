@@ -5,3 +5,4 @@ gui/purgekit_gui.py usr/share/purgekit/gui
 gui/purgekit_app/*.py usr/share/purgekit/gui/purgekit_app
 data/tr.purgekit.PurgeKit.policy usr/share/polkit-1/actions
 data/tr.purgekit.PurgeKit.desktop usr/share/applications
+data/tr.purgekit.PurgeKit.svg usr/share/icons/hicolor/scalable/apps

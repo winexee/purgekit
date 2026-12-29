@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#0F766E"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="#E0F2FE" stop-opacity="0.92"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded app tile -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#bg)"/>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2"/>
+
+  <!-- Minimalist protective shield -->
+  <path d="M64 24 L94 36 V62 C94 82 81 97 64 104 C47 97 34 82 34 62 V36 Z" fill="url(#shield)"/>
+
+  <!-- Clean sweep / check curve inside shield -->
+  <path d="M49 63 L59 73 L80 51" fill="none" stroke="#0F766E" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Sparkle accents -->
+  <path d="M97 22 L100 30 L108 33 L100 36 L97 44 L94 36 L86 33 L94 30 Z" fill="url(#spark)"/>
+  <circle cx="30" cy="96" r="4" fill="#BAE6FD" opacity="0.9"/>
+</svg>

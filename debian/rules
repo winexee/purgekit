@@ -21,6 +21,7 @@ override_dh_auto_install:
 	install -m644 gui/purgekit_app/*.py debian/purgekit/usr/share/purgekit/gui/purgekit_app/
 	install -Dm644 data/tr.purgekit.PurgeKit.policy debian/purgekit/usr/share/polkit-1/actions/tr.purgekit.PurgeKit.policy
 	install -Dm644 data/tr.purgekit.PurgeKit.desktop debian/purgekit/usr/share/applications/tr.purgekit.PurgeKit.desktop
+	install -Dm644 data/tr.purgekit.PurgeKit.svg debian/purgekit/usr/share/icons/hicolor/scalable/apps/tr.purgekit.PurgeKit.svg
 
 override_dh_auto_clean:
 	rm -rf target .cargo-home dist

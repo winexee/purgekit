@@ -4,8 +4,8 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <vendor>PurgeKit</vendor>
-  <vendor_url>https://github.com/purgekit/purgekit</vendor_url>
-  <icon_name>edit-clear-all-symbolic</icon_name>
+  <vendor_url>https://github.com/winexee/purgekit</vendor_url>
+  <icon_name>tr.purgekit.PurgeKit</icon_name>
 
   <action id="tr.purgekit.PurgeKit.clean-system">
     <description>Clean system-wide caches and temporary files</description>

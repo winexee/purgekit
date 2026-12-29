@@ -28,11 +28,13 @@ install -Dm755 "$ROOT_DIR/gui/purgekit_gui.py" "$STAGE_DIR/usr/share/purgekit/gu
 install -d "$STAGE_DIR/usr/share/purgekit/gui/purgekit_app"
 install -m644 "$ROOT_DIR/gui/purgekit_app/"*.py "$STAGE_DIR/usr/share/purgekit/gui/purgekit_app/"
 
-# Polkit policy & single desktop entry
+# Polkit policy, single desktop entry, and SVG icon
 install -Dm644 "$ROOT_DIR/data/tr.purgekit.PurgeKit.policy" \
     "$STAGE_DIR/usr/share/polkit-1/actions/tr.purgekit.PurgeKit.policy"
 install -Dm644 "$ROOT_DIR/data/tr.purgekit.PurgeKit.desktop" \
     "$STAGE_DIR/usr/share/applications/tr.purgekit.PurgeKit.desktop"
+install -Dm644 "$ROOT_DIR/data/tr.purgekit.PurgeKit.svg" \
+    "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps/tr.purgekit.PurgeKit.svg"
 
 INSTALLED_SIZE="$(du -sk "$STAGE_DIR/usr" | awk '{print $1}')"
 
@@ -45,7 +47,7 @@ Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: PurgeKit Contributors <maintainers@purgekit.tr>
 Depends: python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, pkexec | policykit-1
-Homepage: https://github.com/purgekit/purgekit
+Homepage: https://github.com/winexee/purgekit
 Description: Fast, safe, and modern Linux system cleaner
  PurgeKit is a lightweight, symlink-safe Linux system cleaner with a clean
  GTK 4 / Libadwaita interface. It always launches as a normal user and invokes

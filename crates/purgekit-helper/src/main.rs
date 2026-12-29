@@ -133,13 +133,17 @@ mod tests {
         let args = vec![
             "clean".to_string(),
             "--ids".to_string(),
-            "apt_cache,journald_logs".to_string(),
+            "apt_cache,journald_logs,flatpak_unused,snap_disabled_revisions,pacman_cache"
+                .to_string(),
         ];
         assert_eq!(
             parse_and_validate_args(&args).unwrap(),
             HelperCommand::CleanAdmin(vec![
                 "apt_cache".to_string(),
-                "journald_logs".to_string()
+                "journald_logs".to_string(),
+                "flatpak_unused".to_string(),
+                "snap_disabled_revisions".to_string(),
+                "pacman_cache".to_string(),
             ])
         );
     }

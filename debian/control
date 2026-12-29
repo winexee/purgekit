@@ -4,7 +4,7 @@ Priority: optional
 Maintainer: PurgeKit Contributors <maintainers@purgekit.tr>
 Build-Depends: debhelper-compat (= 13), cargo, rustc
 Standards-Version: 4.6.2
-Homepage: https://github.com/purgekit/purgekit
+Homepage: https://github.com/winexee/purgekit
 Rules-Requires-Root: no
 
 Package: purgekit

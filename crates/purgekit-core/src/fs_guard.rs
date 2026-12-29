@@ -1,4 +1,4 @@
-//! Symlink-safe, path-traversal-resistant filesystem scanning and deletion.
+//! Symlink-safe, path-traversal-resistant filesystem scanning, deletion, and FreeDesktop Trash.
 //!
 //! Security invariants:
 //! 1. Never follow symlinks when scanning or deleting (`symlink_metadata` everywhere).
@@ -10,7 +10,7 @@
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Critical directories that must never be passed as a deletion root.
 const FORBIDDEN_ROOTS: &[&str] = &[
@@ -37,6 +37,14 @@ const FORBIDDEN_ROOTS: &[&str] = &[
     "/var/cache",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteMode {
+    /// Move user files to `~/.local/share/Trash` (reversible).
+    Trash,
+    /// Permanently unlink files.
+    Permanent,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FsStats {
     pub bytes: u64,
@@ -61,6 +69,10 @@ pub struct GuardOptions {
     pub min_age: Option<Duration>,
     /// Optional base directory that the canonicalized target must stay strictly inside.
     pub must_be_inside: Option<PathBuf>,
+    /// Deletion strategy (Permanent or Trash when `trash_home` is set).
+    pub delete_mode: DeleteMode,
+    /// Home directory containing `.local/share/Trash` when `delete_mode == DeleteMode::Trash`.
+    pub trash_home: Option<PathBuf>,
 }
 
 impl Default for GuardOptions {
@@ -72,6 +84,8 @@ impl Default for GuardOptions {
             excluded_names: Vec::new(),
             min_age: None,
             must_be_inside: None,
+            delete_mode: DeleteMode::Permanent,
+            trash_home: None,
         }
     }
 }
@@ -151,6 +165,91 @@ pub fn validate_target_root(
     Ok(canonical)
 }
 
+fn percent_encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// Moves a single regular file safely into FreeDesktop Trash (`$HOME/.local/share/Trash`).
+/// Refuses symlinks, directories, traversal paths, or files outside `home_dir`.
+pub fn move_file_to_trash(file_path: &Path, home_dir: &Path) -> Result<u64, GuardError> {
+    let canonical = validate_target_root(file_path, Some(home_dir))?;
+    let meta = fs::symlink_metadata(&canonical)
+        .map_err(|e| GuardError::Io(format!("{}: {}", canonical.display(), e)))?;
+
+    if meta.file_type().is_symlink() {
+        return Err(GuardError::SymlinkTarget(canonical.display().to_string()));
+    }
+    if !meta.is_file() {
+        return Err(GuardError::Io(format!(
+            "Not a regular file: {}",
+            canonical.display()
+        )));
+    }
+
+    let trash_root = home_dir.join(".local/share/Trash");
+    let trash_files = trash_root.join("files");
+    let trash_info = trash_root.join("info");
+    fs::create_dir_all(&trash_files)
+        .map_err(|e| GuardError::Io(format!("create trash files dir: {e}")))?;
+    fs::create_dir_all(&trash_info)
+        .map_err(|e| GuardError::Io(format!("create trash info dir: {e}")))?;
+
+    let base_name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+
+    let mut candidate_name = base_name.to_string();
+    let mut counter = 1u32;
+    while trash_files.join(&candidate_name).exists()
+        || trash_info
+            .join(format!("{candidate_name}.trashinfo"))
+            .exists()
+    {
+        candidate_name = format!("{base_name}.{stamp}.{counter}");
+        counter += 1;
+    }
+
+    let dst_file = trash_files.join(&candidate_name);
+    let dst_info = trash_info.join(format!("{candidate_name}.trashinfo"));
+
+    let encoded_orig = percent_encode_path(&canonical.to_string_lossy());
+    let info_content = format!(
+        "[Trash Info]\nPath={encoded_orig}\nDeletionDate=2026-01-01T00:00:00\n"
+    );
+    fs::write(&dst_info, info_content)
+        .map_err(|e| GuardError::Io(format!("write trashinfo: {e}")))?;
+
+    let size = meta.len();
+    if let Err(_rename_err) = fs::rename(&canonical, &dst_file) {
+        // Cross-device fallback: copy then remove
+        if let Err(copy_err) = fs::copy(&canonical, &dst_file) {
+            let _ = fs::remove_file(&dst_info);
+            return Err(GuardError::Io(format!("trash copy failed: {copy_err}")));
+        }
+        if let Err(rm_err) = fs::remove_file(&canonical) {
+            let _ = fs::remove_file(&dst_file);
+            let _ = fs::remove_file(&dst_info);
+            return Err(GuardError::Io(format!("trash unlink failed: {rm_err}")));
+        }
+    }
+
+    Ok(size)
+}
+
 fn is_excluded(name: &str, patterns: &[String]) -> bool {
     for pat in patterns {
         if let Some(prefix) = pat.strip_suffix('*') {
@@ -188,7 +287,24 @@ fn is_old_enough(meta: &fs::Metadata, min_age: Option<Duration>) -> bool {
     }
 }
 
-/// Safely scans or cleans a target directory according to `options`.
+fn remove_or_trash_file(path: &Path, options: &GuardOptions) -> Result<(), String> {
+    match options.delete_mode {
+        DeleteMode::Trash => {
+            if let Some(ref home) = options.trash_home {
+                move_file_to_trash(path, home)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            } else {
+                fs::remove_file(path).map_err(|e| format!("{}: {}", path.display(), e))
+            }
+        }
+        DeleteMode::Permanent => {
+            fs::remove_file(path).map_err(|e| format!("{}: {}", path.display(), e))
+        }
+    }
+}
+
+/// Safely scans or cleans a target directory or file according to `options`.
 /// If the target does not exist, returns empty `FsStats` without error.
 pub fn process_directory(target: &Path, options: &GuardOptions) -> Result<FsStats, GuardError> {
     validate_no_traversal(target)?;
@@ -212,13 +328,16 @@ pub fn process_directory(target: &Path, options: &GuardOptions) -> Result<FsStat
         if matches_extension(&canonical_root, &options.allowed_extensions)
             && is_old_enough(&root_meta, options.min_age)
         {
-            stats.bytes += root_meta.len();
-            stats.files += 1;
-            if !options.dry_run {
-                if let Err(e) = fs::remove_file(&canonical_root) {
-                    stats
-                        .errors
-                        .push(format!("{}: {}", canonical_root.display(), e));
+            if options.dry_run {
+                stats.bytes += root_meta.len();
+                stats.files += 1;
+            } else {
+                match remove_or_trash_file(&canonical_root, options) {
+                    Ok(()) => {
+                        stats.bytes += root_meta.len();
+                        stats.files += 1;
+                    }
+                    Err(e) => stats.errors.push(e),
                 }
             }
         }
@@ -302,7 +421,6 @@ fn walk_dir(dir: &Path, canonical_root: &Path, options: &GuardOptions, stats: &m
 
             if !options.dry_run && options.allowed_extensions.is_none() && options.min_age.is_none()
             {
-                // Best-effort remove empty subdirectory; non-empty dirs (e.g. excluded children) stay intact.
                 let _ = fs::remove_dir(&path);
             }
         } else if ft.is_file() {
@@ -320,13 +438,13 @@ fn walk_dir(dir: &Path, canonical_root: &Path, options: &GuardOptions, stats: &m
                 stats.bytes += len;
                 stats.files += 1;
             } else {
-                match fs::remove_file(&path) {
+                match remove_or_trash_file(&path, options) {
                     Ok(()) => {
                         stats.bytes += len;
                         stats.files += 1;
                     }
                     Err(e) => {
-                        stats.errors.push(format!("{}: {}", path.display(), e));
+                        stats.errors.push(e);
                     }
                 }
             }
@@ -337,7 +455,7 @@ fn walk_dir(dir: &Path, canonical_root: &Path, options: &GuardOptions, stats: &m
     }
 }
 
-/// Expands a simple single-level glob pattern like `/home/user/.cache/mozilla/firefox/*/cache2`.
+/// Expands a simple glob pattern like `/home/user/.cache/mozilla/firefox/*/cache2`.
 /// Only expands `*` segments safely without following symlinks.
 pub fn expand_safe_glob(pattern: &Path) -> Vec<PathBuf> {
     let mut current = vec![PathBuf::new()];
@@ -385,7 +503,6 @@ pub fn expand_safe_glob(pattern: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn make_temp_dir(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -432,7 +549,6 @@ mod tests {
         let cache_file = target_dir.join("temp.bin");
         fs::write(&cache_file, b"1234567890").unwrap();
 
-        // Plant a symlink inside cache pointing to victim_dir
         let evil_link = target_dir.join("escape");
         symlink(&victim_dir, &evil_link).unwrap();
 
@@ -493,6 +609,35 @@ mod tests {
         assert!(file.exists(), "Dry-run must not delete files");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn trash_mode_moves_file_and_writes_trashinfo() {
+        let fake_home = make_temp_dir("trash_mode");
+        let cache = fake_home.join(".cache/demo");
+        fs::create_dir_all(&cache).unwrap();
+        let file = cache.join("sample.dat");
+        fs::write(&file, b"recoverable").unwrap();
+
+        let opts = GuardOptions {
+            dry_run: false,
+            preserve_root: true,
+            must_be_inside: Some(fake_home.clone()),
+            delete_mode: DeleteMode::Trash,
+            trash_home: Some(fake_home.clone()),
+            ..Default::default()
+        };
+
+        let stats = process_directory(&cache, &opts).unwrap();
+        assert_eq!(stats.files, 1);
+        assert_eq!(stats.bytes, 11);
+        assert!(!file.exists(), "Original file should be moved");
+        assert!(fake_home.join(".local/share/Trash/files/sample.dat").exists());
+        assert!(fake_home
+            .join(".local/share/Trash/info/sample.dat.trashinfo")
+            .exists());
+
+        let _ = fs::remove_dir_all(&fake_home);
     }
 
     #[test]
